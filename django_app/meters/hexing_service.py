@@ -21,6 +21,24 @@ MRID_RELAY_ON    = '3.15.91.18'
 MRID_RELAY_OFF   = '3.15.91.42'
 
 
+def relay_state_from_rows(detail, event):
+    """
+    Состояние реле Hexing по самой свежей из двух записей:
+    detail - {'TV', 'RELAY_STATUS'} из hes_log_relay_status_detail (0 - вкл, 1 - откл),
+    event  - {'TV', 'OPT_TYPE'} из hes_data_event + hes_log_relay_event_config (0 - вкл, 1 - откл).
+    Возвращает 'on' / 'off' / 'unknown'.
+    """
+    candidates = []
+    if detail and detail.get('TV') is not None:
+        candidates.append((detail['TV'], str(detail.get('RELAY_STATUS'))))
+    if event and event.get('TV') is not None:
+        candidates.append((event['TV'], str(event.get('OPT_TYPE'))))
+    if not candidates:
+        return 'unknown'
+    _tv, code = max(candidates, key=lambda c: c[0])
+    return {'0': 'on', '1': 'off'}.get(code, 'unknown')
+
+
 class HexingService:
     def __init__(self):
         load_dotenv('/app/cEnergo.env')
@@ -61,26 +79,40 @@ class HexingService:
                 return 'unknown'
             
             meter_id = row['METER_ID']
-            
-            # Ищем последний статус
+
+            # 1) Журнал статусов реле: RELAY_STATUS 0 = включено, 1 = отключено
             cursor.execute("""
-                SELECT RELAY_STATUS 
-                FROM hes_log_relay_status_detail 
-                WHERE METER_ID = %s 
-                ORDER BY TV DESC 
+                SELECT TV, RELAY_STATUS
+                FROM hes_log_relay_status_detail
+                WHERE METER_ID = %s
+                ORDER BY TV DESC
                 LIMIT 1
             """, (meter_id,))
-            
-            status_row = cursor.fetchone()
+            detail = cursor.fetchone()
+
+            # 2) Общая таблица событий: сюда приходят события реле, которых нет в журнале
+            # (счётчик 62000863: отключение 30.11.2026 есть только здесь, в журнале
+            # последняя запись «включено» от 13.12.2025). Тип события берётся из
+            # справочника hes_log_relay_event_config: OPT_TYPE 0 = включено, 1 = отключено
+            # (совпадает с RELAY_STATUS журнала во всех записях).
+            event = None
+            try:
+                cursor.execute("""
+                    SELECT e.tv AS TV, c.OPT_TYPE
+                    FROM hes_data_event e
+                    JOIN hes_log_relay_event_config c ON c.EVENT_CODE = e.alarm_code
+                    WHERE e.obj_id = %s AND e.obj_type = 'meter'
+                    ORDER BY e.tv DESC
+                    LIMIT 1
+                """, (meter_id,))
+                event = cursor.fetchone()
+            except Exception as e:
+                print(f"Hexing: события реле не прочитаны: {e}")
+
             cursor.close()
             conn.close()
-            
-            if status_row:
-                # 0 = Включено, 1 = Отключено
-                return 'on' if str(status_row['RELAY_STATUS']) == '0' else 'off'
-            
-            return 'unknown'
-            
+            return relay_state_from_rows(detail, event)
+
         except Exception as e:
             print(f"Ошибка чтения из БД Hexing: {e}")
             return 'unknown'
