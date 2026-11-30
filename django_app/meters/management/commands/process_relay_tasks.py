@@ -145,16 +145,19 @@ class Command(BaseCommand):
 
     def _cancel_if_debt_paid(self, task):
         """
-        Проверяет актуальный долг в 1С перед отключением.
-        Возвращает True, если задача отменена (долг оплачен).
-        Если 1С недоступна — бросает исключение (задача уйдёт в ретрай,
-        отключать «наугад» нельзя).
+        Проверяет актуальный долг перед отключением (1С или локальный Subscriber).
+        Возвращает True, если задача отменена.
+        - долг <= 0: отмена (долг погашен), в задачу пишется ответ;
+        - долг неизвестен (1С не знает счётчик, в районе без 1С нет абонента):
+          массовая задача отменяется, ручная (вкладка «Реле», task.manual) выполняется;
+        - 1С недоступна: исключение, задача уйдёт в повтор (отключать «наугад» нельзя).
         """
         from meters.onec_service import OneCService
 
         device = task.device
         region_name = device.region.name if device.region else ''
         onec = OneCService()
+        source = '1С' if onec.has_1c(region_name) else 'локальная база (1С для района не подключена)'
 
         meters_payload = [{
             "serial_number": device.serial_number,
@@ -163,11 +166,27 @@ class Command(BaseCommand):
         }]
 
         try:
-            debts = onec.check_debts(region_name, meters_payload)
+            debts = onec.check_debts(region_name, meters_payload, unknown=None)
         except Exception as e:
             raise Exception(f"Не удалось проверить долг в 1С: {e}")
 
-        actual_debt = debts.get(device.serial_number, 0.0)
+        actual_debt = debts.get(device.serial_number)
+
+        if actual_debt is None:
+            if source == '1С':
+                reason = 'счётчика нет в ответе 1С, долг не подтверждён'
+            else:
+                reason = '1С для района не подключена, в локальной базе абонента нет, долг не подтверждён'
+            if task.manual:
+                self.stdout.write(self.style.WARNING(
+                    f"⚠️ Задача #{task.id}: {reason}; ручная команда, отключаем."
+                ))
+                return False
+            task.status = 'cancelled'
+            task.error_message = f'Отменено: {reason}.'
+            task.save(update_fields=['status', 'error_message'])
+            self.stdout.write(self.style.WARNING(f"⏭️ Задача #{task.id} ОТМЕНЕНА: {reason}."))
+            return True
 
         # Обновляем локальную базу для истории
         sub = getattr(device, 'subscriber', None)
@@ -177,16 +196,17 @@ class Command(BaseCommand):
 
         if actual_debt <= 0:
             old_debt = task.debt_snapshot
+            who = '1С при проверке вернула' if source == '1С' else 'в локальной базе'
             task.status = 'cancelled'
             task.error_message = (
-                f'Отменено: долг оплачен. 1С при проверке вернула долг {actual_debt:.2f}'
+                f'Отменено: долг оплачен. {who} долг {actual_debt:.2f}'
                 + (f' (при постановке задачи было {old_debt:.2f})' if old_debt is not None else '') + '.'
             )
             # в мониторе показываем долг, который ответила 1С при проверке
             task.debt_snapshot = Decimal(str(actual_debt)).quantize(Decimal('0.01'))
             task.save(update_fields=['status', 'error_message', 'debt_snapshot'])
             self.stdout.write(self.style.WARNING(
-                f"⏭️ Задача #{task.id} ОТМЕНЕНА: 1С сообщает, что долг оплачен."
+                f"⏭️ Задача #{task.id} ОТМЕНЕНА: долг оплачен ({source})."
             ))
             return True
         return False

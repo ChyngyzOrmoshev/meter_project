@@ -474,6 +474,9 @@ class RelayTask(models.Model):
     # JSON {"correlation_id", "xml_b64"}: команда Hexing отправлена и принята (ACK),
     # результат запрашивается вторым проходом без блокировки потока воркера.
     hexing_payload = models.TextField(blank=True, null=True, verbose_name='Состояние команды Hexing (ожидание результата)')
+    # Одиночная команда с вкладки «Реле»: человек сам решил отключить. Если 1С не подключена
+    # или не знает счётчик, отключение выполняется (у массовых задач в этом случае отмена).
+    manual = models.BooleanField(default=False, verbose_name='Ручная команда (вкладка «Реле»)')
 
     class Meta:
         db_table = 'relay_tasks'

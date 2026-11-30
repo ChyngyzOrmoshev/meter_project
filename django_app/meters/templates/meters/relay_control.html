@@ -502,6 +502,9 @@
             pendingAction = action;
             const actionName = action === 'on' ? '<span class="text-success">ВКЛЮЧИТЬ</span>' : '<span class="text-danger">ОТКЛЮЧИТЬ</span>';
             document.getElementById('confirm-relay-text').innerHTML = `Вы уверены, что хотите <b>${actionName}</b> реле для счетчика <b>${currentSerial}</b>?`;
+            if (action === 'off') {
+                document.getElementById('confirm-relay-text').innerHTML += '<br><br><small class="text-muted">Перед отключением долг проверяется в 1С: если долг оплачен, задача будет отменена. Если 1С для района не подключена или не знает этот счётчик, отключение будет выполнено по вашей команде.</small>';
+            }
 
             const modal = new bootstrap.Modal(document.getElementById('confirmRelayModal'));
             modal.show();

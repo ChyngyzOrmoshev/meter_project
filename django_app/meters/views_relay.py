@@ -631,7 +631,8 @@ def relay_api_action(request):
         action=action,
         scheduled_at=task_time,
         created_by=request.user,
-        status='pending'
+        status='pending',
+        manual=True,
     )
 
     return JsonResponse({

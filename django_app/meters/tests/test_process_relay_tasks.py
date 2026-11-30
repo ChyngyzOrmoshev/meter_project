@@ -156,6 +156,56 @@ class DebtCheckTests(WorkerBase):
         self.assertEqual(float(Subscriber.objects.get(device=self.device).debt), 250.0)
 
 
+class UnknownDebtTests(WorkerBase):
+    """1С не знает счётчик (или нет ни 1С, ни абонента): массовая задача отменяется, ручная выполняется."""
+    ASKUE = '22'
+
+    def setUp(self):
+        super().setUp()
+        self.sanxing = self.patch_service('SanxingService')
+        patcher = mock.patch('meters.onec_service.OneCService.check_debts', return_value={'61002510': None})
+        self.check_debts = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_worker_asks_for_unknown_as_none(self):
+        self.run_task(self.make_task('off'))
+        self.assertIsNone(self.check_debts.call_args.kwargs.get('unknown', 0.0))
+
+    def test_unknown_debt_cancels_mass_task_with_clear_reason(self):
+        task = self.make_task('off')
+        task.debt_snapshot = 500
+        task.save()
+        self.assertEqual(self.run_task(task), 'cancelled')
+        self.assertIn('долг не подтверждён', task.error_message)
+        self.assertNotIn('долг оплачен', task.error_message)
+        self.assertEqual(float(task.debt_snapshot), 500.0)  # не затирается нулём
+        self.sanxing.set_relay.assert_not_called()
+
+    def test_unknown_debt_manual_task_is_executed(self):
+        task = self.make_task('off')
+        RelayTask.objects.filter(id=task.id).update(manual=True)
+        task.refresh_from_db()
+        self.assertEqual(self.run_task(task), 'success')
+        self.sanxing.set_relay.assert_called_once_with('61002510', 'off')
+
+    def test_manual_task_with_paid_debt_still_cancelled(self):
+        self.check_debts.return_value = {'61002510': 0.0}
+        task = self.make_task('off')
+        RelayTask.objects.filter(id=task.id).update(manual=True)
+        task.refresh_from_db()
+        self.assertEqual(self.run_task(task), 'cancelled')
+        self.assertIn('долг оплачен', task.error_message)
+        self.sanxing.set_relay.assert_not_called()
+
+    def test_manual_task_1c_down_is_retried(self):
+        self.check_debts.side_effect = Exception('1С недоступна')
+        task = self.make_task('off')
+        RelayTask.objects.filter(id=task.id).update(manual=True)
+        task.refresh_from_db()
+        self.assertEqual(self.run_task(task), 'retry')
+        self.sanxing.set_relay.assert_not_called()
+
+
 class HexingTests(WorkerBase):
     ASKUE = '25'
 

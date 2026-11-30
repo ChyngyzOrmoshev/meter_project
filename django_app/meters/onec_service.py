@@ -95,15 +95,16 @@ class OneCService:
 
         return self._read_debt(db_name, region_name, min_debt)
 
-    def check_debts(self, region_name, meters_list):
+    def check_debts(self, region_name, meters_list, unknown=0.0):
         """
         Проверка актуального долга для конкретных счетчиков (используется в воркере).
         meters_list: [{'serial_number', 'askue_type_id', 'askue_type_str'}, ...]
         Возвращает словарь: { 'serial_number': debt, ... }
 
-        Метод 1С checkdebt. Счётчика нет в ответе - долг 0 (отключение отменяется:
-        «не знаем» безопаснее, чем отключить). Если 1С недоступна - исключение,
-        отключать наугад нельзя.
+        Метод 1С checkdebt. Счётчика нет в ответе (или нет абонента в локальной базе) -
+        значение `unknown`: по умолчанию долг 0 (отключение отменяется: «не знаем»
+        безопаснее, чем отключить); воркер передаёт None, чтобы отличать «долг погашен»
+        от «1С не знает счётчик». Если 1С недоступна - исключение, отключать наугад нельзя.
         """
         db_name = self._db_for(region_name)
 
@@ -112,7 +113,7 @@ class OneCService:
             result = {}
             for m in meters_list:
                 sub = Subscriber.objects.filter(device__serial_number=m['serial_number']).first()
-                result[m['serial_number']] = float(sub.debt) if sub else 0.0
+                result[m['serial_number']] = float(sub.debt) if sub else unknown
             return result
 
         payload = {"meters": [{
@@ -130,7 +131,7 @@ class OneCService:
             return str(serial).strip().lstrip('0')
 
         debts = {norm(r.get('serial_number')): float(r.get('debt') or 0) for r in rows}
-        return {m['serial_number']: debts.get(norm(m['serial_number']), 0.0) for m in meters_list}
+        return {m['serial_number']: debts.get(norm(m['serial_number']), unknown) for m in meters_list}
 
     def has_1c(self, region_name):
         """Есть ли для района база 1С (иначе данные берутся из локального Subscriber)."""

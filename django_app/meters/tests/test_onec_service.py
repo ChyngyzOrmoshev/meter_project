@@ -102,6 +102,18 @@ class OneCServiceTests(TestCase):
         self.assertEqual([r['device__serial_number'] for r in rows], ['555'])
         self.assertEqual(debts, {'555': 700.0, '404': 0.0})
 
+    def test_unknown_value_for_missing_meters(self):
+        region = Region.objects.create(name='ЖПЭС')
+        dev = Device.objects.create(serial_number='555', region=region)
+        Subscriber.objects.create(device=dev, account_number='1', debt=0, region='ЖПЭС')
+        svc = self.service()
+        debts = svc.check_debts('ЖПЭС', [{'serial_number': '555'}, {'serial_number': '404'}], unknown=None)
+        self.assertEqual(debts, {'555': 0.0, '404': None})
+        body = {'status': 'ok', 'data': [{'serial_number': '1', 'debt': 10}]}
+        with mock.patch('requests.post', return_value=response(body)):
+            debts = svc.check_debts('03 Сузак', [{'serial_number': '1'}, {'serial_number': '2'}], unknown=None)
+        self.assertEqual(debts, {'1': 10.0, '2': None})
+
     def test_no_server_url_uses_local_mode(self):
         svc = self.service(ONEC_SERVER_URL='')
         with mock.patch('requests.post') as post:

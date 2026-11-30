@@ -141,6 +141,10 @@ class ApiActionTests(RelayViewsBase):
     def test_invalid_action(self):
         self.assertEqual(self.post(self.admin, action='x', serial='61002510').status_code, 400)
 
+    def test_single_action_marks_task_manual(self):
+        self.assertEqual(self.post(self.admin, action='on', serial='61002510').status_code, 200)
+        self.assertTrue(RelayTask.objects.get(device=self.own, action='on').manual)
+
     def test_unknown_serial_is_404(self):
         self.assertEqual(self.post(self.admin, action='on', serial='99999999').status_code, 404)
 
