@@ -58,6 +58,14 @@ docker compose exec django python manage.py createsuperuser
 
 UI: http://192.168.144.145:8000
 
+## Резервные копии
+
+- `backup_mysql.sh` (корень проекта), cron пользователя `sql` в 02:00, журнал `backups/backup_mysql.log`. До 30.11.2026 база АСКУЭ не резервировалась вовсе: в cron стоял удалённый `backup_mongo.sh` (от версии на MongoDB), каждую ночь только «not found» в `backups/backup.log`.
+- `mysqldump --single-transaction --quick` (без блокировки таблиц, роботы работают) базы `infoenergo` из контейнера `meters_mysql`, пароль из окружения контейнера (`MYSQL_ROOT_PASSWORD`), в скрипте его нет. Сжатие gzip → `backups/mysql/infoenergo_ГГГГММДД_ЧЧММСС.sql.gz` (каталог `backups/` в `.gitignore`); пишется в `.part`, затем проверка (`gzip -t` и строка `-- Dump completed` в конце) и переименование. Хранятся 14 последних копий.
+- Первая копия 30.11.2026: 189 МБ, около 8 минут.
+- Восстановление проверять во временном контейнере, не в `meters_mysql`: `docker run -d --rm --name meters_restore_test --memory 3g -e MYSQL_ROOT_PASSWORD=<случайный> mysql:8.0`, затем `zcat <копия> | docker exec -i -e MYSQL_PWD=<пароль> meters_restore_test mysql -uroot`, сверить число строк, `docker stop meters_restore_test`.
+- **Копии вне сервера нет** (решение отложено): копия лежит на том же диске и не спасает от отказа диска или сервера. `/mnt/windows_backups` из cron соседних проектов не смонтирован.
+
 ## Внешний API (только чтение)
 
 `/api/v1/devices/`, `/api/v1/devices/<serial>/`, `/api/v1/readings/`, `/api/v1/readings/latest/` (`meters/api_v1.py`, маршруты в начале `urls.py`). Авторизация `Authorization: Bearer <токен>`; токены (`ApiToken`, миграция 0033, в базе только SHA-256) выдаются командой `api_token create|list|revoke`. Без сессий и CSRF, только `GET`. Показания: `serial` обязателен (до 100 номеров), период до 92 дней, значения строками, постраничность через `has_next` без подсчёта общего числа. Описание для внешних пользователей — `API.md`; при изменении API обновлять оба файла. Тесты: `test_api_v1.py`.
