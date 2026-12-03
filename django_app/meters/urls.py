@@ -1,5 +1,5 @@
 from django.urls import path
-from . import api_v1, views, views_relay, views_1c, views_hierarchy, views_readings, views_devices, views_balance
+from . import api_v1, views, views_relay, views_1c, views_hierarchy, views_readings, views_devices, views_balance, views_report_1c
 from django.views.generic import RedirectView
 
 urlpatterns = [
@@ -89,4 +89,8 @@ urlpatterns = [
     path('relay-control/api/task-confirm-button/', views_relay.relay_task_confirm_button, name='relay_task_confirm_button'),
     path('relay-control/api/task-retry/', views_relay.relay_task_retry, name='relay_task_retry'),
     path('reports/device-types/', views.device_types_report, name='device_types_report'),
+    path('reports/1c-analysis/', views_report_1c.report_1c_analysis, name='report_1c_analysis'),
+    path('reports/1c-analysis/xlsx/', views_report_1c.report_1c_analysis_xlsx, name='report_1c_analysis_xlsx'),
+    path('reports/1c-analysis/diff/', views_report_1c.report_1c_diff, name='report_1c_diff'),
+    path('reports/1c-analysis/diff/xlsx/', views_report_1c.report_1c_diff_xlsx, name='report_1c_diff_xlsx'),
 ]

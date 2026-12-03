@@ -1,0 +1,102 @@
+{% extends 'meters/base.html' %}
+{% block content %}
+<h1 class="page-title"><i class="fas fa-list"></i> Расхождения 1С и базы</h1>
+
+<p><a href="{% url 'report_1c_analysis' %}?folder={{ folder }}&status={{ status }}"><i class="fas fa-arrow-left"></i> К отчёту «Анализ 1С и базы»</a></p>
+
+<div class="card-pastel mb-4">
+    <div class="card-body">
+        <form method="get" class="row g-3 align-items-end">
+            <div class="col-md-2">
+                <label class="form-label">Выгрузка 1С</label>
+                <select name="folder" class="form-select form-control-pastel">
+                    {% for name, complete in folders %}
+                    <option value="{{ name }}" {% if name == folder %}selected{% endif %}>{{ name }}{% if not complete %} (неполная){% endif %}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label">Приборы в базе</label>
+                <select name="status" class="form-select form-control-pastel">
+                    {% for value, label in status_choices %}
+                    <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Расхождение</label>
+                <select name="kind" class="form-select form-control-pastel">
+                    {% for value, label in kinds %}
+                    <option value="{{ value }}" {% if value == kind %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label">РЭС / ЭС</label>
+                <select name="district" class="form-select form-control-pastel">
+                    <option value="">Все</option>
+                    {% for name in districts %}
+                    <option value="{{ name }}" {% if name == district %}selected{% endif %}>{{ name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Заводской №</label>
+                <input type="text" name="search" class="form-control form-control-pastel" value="{{ search }}">
+            </div>
+            <div class="col-12 d-flex gap-2">
+                <button type="submit" class="btn btn-pastel-primary"><i class="fas fa-filter"></i> Показать</button>
+                {% if has_data %}
+                <a href="{% url 'report_1c_diff_xlsx' %}?{{ query }}" class="btn btn-pastel-success"><i class="fas fa-file-excel"></i> Скачать Excel</a>
+                {% endif %}
+            </div>
+        </form>
+    </div>
+</div>
+
+{% if not has_data %}
+<div class="alert alert-warning">В каталоге 1c_reports нет выгрузок.</div>
+{% else %}
+<div class="card-pastel mb-4">
+    <div class="card-header"><i class="fas fa-microchip"></i> Счётчиков: {{ total }}</div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-pastel mb-0 ra-table">
+                <thead>
+                    <tr><th>Расхождение</th><th>РЭС / ЭС</th><th>Заводской №</th><th>Тип ПУ</th><th>Категория</th><th>Лицевой счёт</th><th>Что в базе</th><th>Последнее показание</th></tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                    <tr>
+                        <td>{{ row.kind_label }}</td>
+                        <td>{{ row.district }}</td>
+                        <th scope="row">{{ row.serial }}</th>
+                        <td>{{ row.type }}</td>
+                        <td>{{ row.category }}</td>
+                        <td>{{ row.account|default:"—" }}</td>
+                        <td>{{ row.db_note|default:"нет в базе" }}</td>
+                        <td>{{ row.last_reading|default:"—" }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="8" class="text-center text-muted">Расхождений по этому фильтру нет</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+{% if page_obj.paginator.num_pages > 1 %}
+<div class="d-flex justify-content-center align-items-center gap-3 mb-4">
+    {% if page_obj.has_previous %}<a class="btn btn-pastel-outline btn-sm" href="?{{ query }}&page={{ page_obj.previous_page_number }}">← Назад</a>{% endif %}
+    <span class="text-muted small">Страница {{ page_obj.number }} из {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a class="btn btn-pastel-outline btn-sm" href="?{{ query }}&page={{ page_obj.next_page_number }}">Вперёд →</a>{% endif %}
+</div>
+{% endif %}
+
+<p class="text-muted small">
+    «Разница» в таблице сверки — это количество по 1С минус количество в базе. Список «Только в 1С и только в базе» показывает счётчики, из-за которых она возникает.
+    Тип ПУ записан так, как в источнике: для «Только в базе» из базы, для остальных из 1С.
+</p>
+{% endif %}
+{% endblock %}

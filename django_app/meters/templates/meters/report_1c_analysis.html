@@ -1,0 +1,148 @@
+{% extends 'meters/base.html' %}
+{% block content %}
+<h1 class="page-title"><i class="fas fa-balance-scale"></i> Анализ 1С и базы</h1>
+
+<div class="card-pastel mb-4">
+    <div class="card-body">
+        <form method="get" class="row g-3 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label">Выгрузка 1С</label>
+                <select name="folder" class="form-select form-control-pastel">
+                    {% for name, complete in folders %}
+                    <option value="{{ name }}" {% if name == folder %}selected{% endif %}>{{ name }}{% if not complete %} (неполная){% endif %}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Приборы в базе</label>
+                <select name="status" class="form-select form-control-pastel">
+                    {% for value, label in status_choices %}
+                    <option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Что показывать в таблицах</label>
+                <select name="mode" class="form-select form-control-pastel">
+                    {% for value, label in modes %}
+                    <option value="{{ value }}" {% if value == mode %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3 d-flex gap-2">
+                <button type="submit" class="btn btn-pastel-primary"><i class="fas fa-filter"></i> Показать</button>
+                {% if has_data %}
+                <a href="{% url 'report_1c_analysis_xlsx' %}?folder={{ folder }}&status={{ status }}" class="btn btn-pastel-success"><i class="fas fa-file-excel"></i> Excel</a>
+                {% endif %}
+            </div>
+        </form>
+    </div>
+</div>
+
+{% if not has_data %}
+<div class="alert alert-warning">В каталоге 1c_reports нет выгрузок.</div>
+{% else %}
+
+{% if not folder_complete %}
+<div class="alert alert-warning">Выгрузка за {{ folder }} неполная или в ней есть посторонние файлы: сравнение может быть неверным.</div>
+{% endif %}
+{% for error in errors %}
+<div class="alert alert-danger py-2">{{ error }}</div>
+{% endfor %}
+
+<div class="row g-3 sync-districts mb-4">
+    {% for label, value in summary %}
+    <div class="col-6 col-md-4 col-xl">
+        <div class="sd-item h-100"><span class="sd-num">{{ value }}</span><span class="sd-label" title="{{ label }}">{{ label }}</span></div>
+    </div>
+    {% endfor %}
+</div>
+
+<div class="card-pastel mb-4">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span><i class="fas fa-link"></i> Сверка по заводским номерам <span class="text-muted small ms-2">нажмите на число, чтобы увидеть счётчики</span></span>
+        <a href="{% url 'report_1c_diff' %}?folder={{ folder }}&status={{ status }}" class="btn btn-pastel-outline btn-sm"><i class="fas fa-list"></i> Список расхождений</a>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-pastel mb-0 ra-table">
+                <thead>
+                    <tr>
+                        <th>РЭС / ЭС</th>
+                        {% for label in match_columns %}<th>{{ label }}</th>{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in match_rows %}
+                    <tr>
+                        <th scope="row">{{ row.name }}</th>
+                        {% for value, kind in row.cells %}<td class="text-end">{% if kind %}<a class="ra-link" href="{% url 'report_1c_diff' %}?folder={{ folder }}&status={{ status }}&kind={{ kind }}&district={{ row.district|urlencode }}">{{ value }}</a>{% else %}{{ value }}{% endif %}</td>{% endfor %}
+                    </tr>
+                    {% endfor %}
+                    <tr class="ra-total">
+                        <th scope="row">{{ match_total.name }}</th>
+                        {% for value, kind in match_total.cells %}<td class="text-end">{% if kind %}<a class="ra-link" href="{% url 'report_1c_diff' %}?folder={{ folder }}&status={{ status }}&kind={{ kind }}">{{ value }}</a>{% else %}{{ value }}{% endif %}</td>{% endfor %}
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+{% for section in sections %}
+<div class="card-pastel mb-4">
+    <div class="card-header">
+        <i class="fas fa-table"></i> {{ section.title }}
+        <span class="text-muted small ms-2">{% if mode == 'compare' %}в ячейке: 1С / база, ниже разница (1С − база){% elif mode == 'c1' %}количество по 1С{% else %}количество в базе{% endif %}</span>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-pastel mb-0 ra-table">
+                <thead>
+                    <tr>
+                        <th>{{ section.first }}</th>
+                        {% for column in section.table.columns %}<th>{{ column }}</th>{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in section.table.rows %}
+                    <tr>
+                        <th scope="row">{{ row.name }}</th>
+                        {% for c1, db, diff in row.cells %}<td class="text-end">{% if mode == 'c1' %}{{ c1 }}{% elif mode == 'db' %}{{ db }}{% elif c1 or db %}<span class="ra-pair">{{ c1 }} / {{ db }}</span><span class="ra-diff {% if diff > 0 %}ra-plus{% elif diff < 0 %}ra-minus{% endif %}">{% if diff > 0 %}+{% endif %}{{ diff }}</span>{% else %}<span class="ra-empty">—</span>{% endif %}</td>{% endfor %}
+                    </tr>
+                    {% endfor %}
+                    <tr class="ra-total">
+                        <th scope="row">{{ section.table.total.name }}</th>
+                        {% for c1, db, diff in section.table.total.cells %}<td class="text-end">{% if mode == 'c1' %}{{ c1 }}{% elif mode == 'db' %}{{ db }}{% else %}<span class="ra-pair">{{ c1 }} / {{ db }}</span><span class="ra-diff {% if diff > 0 %}ra-plus{% elif diff < 0 %}ra-minus{% endif %}">{% if diff > 0 %}+{% endif %}{{ diff }}</span>{% endif %}</td>{% endfor %}
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endfor %}
+
+<div class="card-pastel mb-4">
+    <div class="card-header">
+        <a class="text-decoration-none" data-bs-toggle="collapse" href="#ra-variants" role="button"><i class="fas fa-layer-group"></i> Какие названия объединены в один тип</a>
+    </div>
+    <div class="collapse" id="ra-variants">
+        <div class="table-responsive">
+            <table class="table table-pastel mb-0 ra-table ra-wrap">
+                <thead><tr><th>Тип в отчёте</th><th>Как записан в 1С</th><th>Как записан в базе</th></tr></thead>
+                <tbody>
+                    {% for item in variants %}
+                    <tr><th scope="row">{{ item.family }}</th><td>{{ item.c1|default:"—" }}</td><td>{{ item.db|default:"—" }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<p class="text-muted small">
+    Повторяющиеся номера в выгрузке считаются один раз (повторов: {{ duplicates }}). Номера сопоставляются так же, как при сверке с 1С.
+    «Только в базе», «В базе» и таблицы считаются по выбранным статусам, поиск номера из 1С идёт по всем приборам. Данные кэшируются на 10 минут.
+</p>
+{% endif %}
+{% endblock %}

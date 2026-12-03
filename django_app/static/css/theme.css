@@ -462,3 +462,19 @@ body::before {
 .sd-label { font-size: .72rem; letter-spacing: .05em; text-transform: uppercase; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sd-new .sd-num { color: var(--sd-ok); }
 .sd-missing .sd-num { color: var(--sd-bad); }
+
+/* ---------- Отчёт «Анализ 1С и базы» ---------- */
+.ra-table { font-size: .86rem; white-space: nowrap; }
+.table.ra-table thead th { text-align: center; vertical-align: middle; white-space: normal; }
+.ra-table tbody th { font-weight: 500; color: var(--ink); }
+.ra-table td, .ra-table th { padding: .5rem .75rem; vertical-align: middle; }
+.ra-table.ra-wrap { white-space: normal; }
+.ra-table tr.ra-total > * { font-weight: 700; border-top: 2px solid var(--line); }
+.ra-pair { display: block; }
+.ra-diff { display: block; font-size: .75rem; color: var(--ink-3); }
+.ra-diff.ra-plus { color: #14804a; }
+.ra-diff.ra-minus { color: #b42318; }
+[data-bs-theme="dark"] .ra-diff.ra-plus { color: #9be3b5; }
+[data-bs-theme="dark"] .ra-diff.ra-minus { color: #f5a3a3; }
+.ra-empty { color: var(--ink-3); }
+.ra-table a.ra-link { text-decoration: underline dotted; text-underline-offset: 3px; font-weight: 600; }
