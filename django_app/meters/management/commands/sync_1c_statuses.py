@@ -8,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from django.db.models import OuterRef, Subquery
 from django.db import transaction
-from meters.matching import SerialIndex, match_1c, norm_serial
+from meters.matching import db_type_systems, key_1c, number_of, SerialIndex, match_1c, norm_serial
 from meters.models import Device, Reading, Region, SyncStatus
 from meters.region_mapping import (REGION_MAPPING, REVERSE_REGION_MAPPING, canonical_1c_name, check_folder,
                                    display_name, today_folder)
@@ -130,6 +130,7 @@ class Command(BaseCommand):
         district_entries = {}  # район 1С -> [(ТП, фидер)] по всем строкам
         district_stats = {}
         read_errors = []       # файлы, которые не удалось прочитать: по ним сверка была бы неполной
+        types = db_type_systems()  # один номер с типами разных производителей - разные счётчики
 
         def init_district(name):
             # Используем get_district_key для склейки
@@ -172,11 +173,12 @@ class Command(BaseCommand):
                     sub_1c = clean_name(row[col_sub]) if col_sub and not pd.isna(row[col_sub]) else ''
                     district_entries.setdefault(district, []).append((tp_1c, feeder_1c, sub_1c))
                     
-                    if norm_sn not in active_1c_serials:
+                    key, is_new = key_1c(active_1c_serials, norm_sn, model_1c, lambda r: r['model'], types)
+                    if is_new:
                         district_stats[dist_key]['total_1c'] += 1
                     
-                    if norm_sn not in active_1c_serials or (not active_1c_serials[norm_sn]['model'] and model_1c):
-                        active_1c_serials[norm_sn] = {
+                    if is_new or (not active_1c_serials[key]['model'] and model_1c):
+                        active_1c_serials[key] = {
                             'raw': raw_sn, 'district': district, 'model': model_1c, 'category': cat_1c,
                             'tp': tp_1c, 'feeder': feeder_1c, 'sub': sub_1c,
                         }
@@ -289,7 +291,7 @@ class Command(BaseCommand):
                         })
                         district_stats[dist_key]['updated'] += 1
             else:
-                new_meters.append({'serial_1c': raw_1c, 'norm_1c': norm_1c, 'district_1c': info['district'], 'model_1c': info['model'], 'category_1c': info['category']})
+                new_meters.append({'serial_1c': raw_1c, 'norm_1c': number_of(norm_1c), 'district_1c': info['district'], 'model_1c': info['model'], 'category_1c': info['category']})
                 district_stats[dist_key]['new'] += 1
 
         # Прибор, номер которого в 1С есть, но с типом другой системы: чужие данные к нему не

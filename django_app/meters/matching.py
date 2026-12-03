@@ -31,6 +31,9 @@ ROBOT_SYSTEMS = {
     'Kaifa': '30',
 }
 
+# Системы одного производителя: номер внутри него должен быть один
+BRANDS = {'5': 'Hexing', '25': 'Hexing', '18': 'Sanxing', '22': 'Sanxing'}
+
 # Кириллические буквы, которые в названиях типов набирают вместо латинских («СЕ-308»)
 _TO_LATIN = str.maketrans('АВСЕНКМОРТХ', 'ABCEHKMOPTX')
 _TO_CYRILLIC = str.maketrans('ABCEHKMOPTX', 'АВСЕНКМОРТХ')
@@ -226,6 +229,31 @@ def match_1c(records, devices, serial, system, model, active):
         if claims[id(device)] == 1:
             result[key] = [device]
     return result
+
+
+def key_1c(records, number, type_name, type_of, types):
+    """
+    Ключ строки выгрузки 1С: (ключ, новая ли это запись). Обычно ключ - сам номер. Если под
+    номером уже есть строка с типом другого производителя, это другой счётчик: ключ (номер, 2…).
+    Без types или при неизвестном типе повтор номера считается той же записью.
+    """
+    def producers(name):
+        systems = types.allowed(name) if types else None
+        return {BRANDS.get(s, s) for s in systems} if systems else None
+
+    mine, key, n = producers(type_name), number, 1
+    while key in records:
+        theirs = producers(type_of(records[key]))
+        if not (mine and theirs and not mine & theirs):
+            return key, False
+        n += 1
+        key = (number, n)
+    return key, True
+
+
+def number_of(key):
+    """Номер из ключа записи 1С."""
+    return key[0] if isinstance(key, tuple) else key
 
 
 def db_type_systems():

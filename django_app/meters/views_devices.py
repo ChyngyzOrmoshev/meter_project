@@ -19,7 +19,8 @@ from .models import (
     Device, DeviceGroup, MeterModel, Reading, Region, Substation, Feeder,
     TransformerSubstation,
 )
-from .lookup import finder_for_lines, system_name
+from .lookup import Registry, finder_for_lines, listing, system_name, taken_text
+from .serial_conflicts import mark_new
 from .registration import register_devices_for_robot, ROBOT_CONFIGS
 from .views import is_allowed_user, get_producer_display, producer_model_ids, producer_options, apply_producer_filter
 from .report_helpers import window_page_range
@@ -270,11 +271,12 @@ def edit_device(request, device_id):
             messages.error(request, 'Номер не может быть пустым.')
         elif new_serial == device.serial_number:
             messages.warning(request, 'Номер не изменён.')
-        elif Device.objects.filter(serial_number=new_serial).exclude(id=device.id).exists():
-            messages.error(request, f'Номер "{new_serial}" уже используется другим устройством.')
+        elif (busy := (registry := Registry()).taken(new_serial, device.askue_id, exclude_id=device.id)):
+            messages.error(request, f'Номер "{new_serial}" не принят: {taken_text(busy)}.')
         else:
             device.serial_number = new_serial
             device.save()
+            mark_new(device, registry.similar(new_serial))
             messages.success(request, f'Заводской номер изменён на {new_serial}.')
             return redirect('devices')
     context = {'device': device}
@@ -303,8 +305,6 @@ def add_device(request):
             status = request.POST.get('status', 'active')
             if not serial:
                 messages.error(request, 'Серийный номер обязателен.')
-            elif Device.objects.filter(serial_number=serial).exists():
-                messages.error(request, f'Прибор с номером {serial} уже существует.')
             else:
                 try:
                     model = MeterModel.objects.get(id=model_id) if model_id else None
@@ -318,19 +318,29 @@ def add_device(request):
                         phase = None
                         askue_id = ''
                         api_id = ''
-                    jpes_region, _ = Region.objects.get_or_create(name='ЖПЭС')
-                    Device.objects.create(
-                        serial_number=serial,
-                        model=model,
-                        status=status,
-                        region=jpes_region,
-                        nominal_current=nominal_current,
-                        phase=phase,
-                        askue_id=askue_id,
-                        api_id=api_id,
-                    )
-                    messages.success(request, f'✅ Отчет: Прибор {serial} успешно добавлен в реестр.')
-                    return redirect('devices')
+                    registry = Registry()
+                    busy = registry.taken(serial, askue_id)
+                    if busy:
+                        messages.error(request, f'Прибор {serial} не добавлен: {taken_text(busy)}.')
+                    else:
+                        others = registry.similar(serial)
+                        jpes_region, _ = Region.objects.get_or_create(name='ЖПЭС')
+                        device = Device.objects.create(
+                            serial_number=serial,
+                            model=model,
+                            status=status,
+                            region=jpes_region,
+                            nominal_current=nominal_current,
+                            phase=phase,
+                            askue_id=askue_id,
+                            api_id=api_id,
+                        )
+                        mark_new(device, others)
+                        messages.success(request, f'✅ Отчет: Прибор {serial} успешно добавлен в реестр.')
+                        if others:
+                            messages.info(request, f'Похожий номер есть у другого производителя: {listing(others)}. '
+                                                   'Отключение по таким приборам запрещено.')
+                        return redirect('devices')
                 except Exception as e:
                     messages.error(request, f'Ошибка: {e}')
         elif 'bulk_submit' in request.POST:
@@ -356,11 +366,12 @@ def add_device(request):
                         askue_id = ''
                         api_id = ''
                     jpes_region, _ = Region.objects.get_or_create(name='ЖПЭС')
+                    registry = Registry(serials)
                     for sn in serials:
-                        if Device.objects.filter(serial_number=sn).exists():
+                        if registry.taken(sn, askue_id):
                             skipped.append(sn)
                             continue
-                        Device.objects.create(
+                        device = Device.objects.create(
                             serial_number=sn,
                             model=model,
                             status=status,
@@ -370,6 +381,8 @@ def add_device(request):
                             askue_id=askue_id,
                             api_id=api_id,
                         )
+                        mark_new(device, registry.similar(sn))
+                        registry.add(device)
                         added += 1
                 except Exception as e:
                     skipped.append(f"Ошибка: {e}")
@@ -381,7 +394,7 @@ def add_device(request):
                     skipped_str = ", ".join(skipped[:5])
                     if len(skipped) > 5:
                         skipped_str += f" и еще {len(skipped) - 5}..."
-                    messages.warning(request, f'⚠️ Пропущено {len(skipped)} дубликатов: {skipped_str}')
+                    messages.warning(request, f'⚠️ Пропущено {len(skipped)} (номер уже есть у этого производителя): {skipped_str}')
                 if not added and not skipped:
                     messages.info(request, 'Ни один прибор не был добавлен. Проверьте данные.')
                 
@@ -403,7 +416,9 @@ def upload_devices(request):
             added = 0
             skipped = []
             errors = []
-            for row in ws.iter_rows(min_row=2, values_only=True):
+            rows = list(ws.iter_rows(min_row=2, values_only=True))
+            registry = Registry([str(row[0]).strip() for row in rows if row and row[0]])
+            for row in rows:
                 sn = str(row[0]).strip() if row[0] else None
                 model_name = str(row[1]).strip() if row[1] else None
                 status = str(row[2]).strip() if row[2] else 'active'
@@ -413,13 +428,16 @@ def upload_devices(request):
                 api_id = str(row[6]).strip() if row[6] else ''
                 if not sn:
                     continue
-                if Device.objects.filter(serial_number=sn).exists():
-                    skipped.append(sn)
-                    continue
                 try:
                     model = MeterModel.objects.filter(model_name=model_name).first() if model_name else None
+                    if model:  # пустая система берётся из модели: без неё не проверить производителя
+                        askue_id = askue_id or model.device_type_id or ''
+                        api_id = api_id or model.device_type_str or ''
+                    if registry.taken(sn, askue_id):
+                        skipped.append(sn)
+                        continue
                     jpes_region, _ = Region.objects.get_or_create(name='ЖПЭС')
-                    Device.objects.create(
+                    device = Device.objects.create(
                         serial_number=sn,
                         model=model,
                         status=status,
@@ -429,10 +447,12 @@ def upload_devices(request):
                         askue_id=askue_id,
                         api_id=api_id,
                     )
+                    mark_new(device, registry.similar(sn))
+                    registry.add(device)
                     added += 1
                 except Exception as e:
                     errors.append(f"{sn}: {e}")
-            messages.success(request, f'Добавлено: {added}. Пропущено (дубликаты): {len(skipped)}. Ошибок: {len(errors)}')
+            messages.success(request, f'Добавлено: {added}. Пропущено (номер уже есть у производителя): {len(skipped)}. Ошибок: {len(errors)}')
             if errors:
                 messages.warning(request, f'Ошибки: {"; ".join(errors[:3])}')
         except Exception as e:

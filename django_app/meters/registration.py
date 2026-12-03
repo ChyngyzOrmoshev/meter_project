@@ -5,7 +5,9 @@ import psycopg2
 import os
 from dotenv import load_dotenv
 from django.db import transaction
+from meters.lookup import Registry
 from meters.models import Device, MeterModel, Region
+from meters.serial_conflicts import mark_new
 
 logger = logging.getLogger(__name__)
 
@@ -258,18 +260,19 @@ def register_devices_for_robot(robot_name, limit=None):
         return 0
 
     registered = 0
+    registry = Registry([serial for serial, _code in new_devices])
     with transaction.atomic():
         for serial, catalog_code in new_devices:
-            if Device.objects.filter(serial_number=serial).exists():
-                logger.debug(f"Device {serial} already exists, skipping")
-                continue
             try:
                 model = MeterModel.objects.get(catalog_code=catalog_code)
             except MeterModel.DoesNotExist:
                 logger.warning(f"Model with catalog_code {catalog_code} not found, skipping serial {serial}")
                 continue
+            if registry.taken(serial, model.device_type_id):
+                logger.debug(f"Device {serial} already exists, skipping")
+                continue
             jpes_region, _ = Region.objects.get_or_create(name='ЖПЭС')
-            Device.objects.create(
+            device = Device.objects.create(
                 serial_number=serial,
                 model=model,
                 status='active',
@@ -279,6 +282,8 @@ def register_devices_for_robot(robot_name, limit=None):
                 askue_id=model.device_type_id,
                 api_id=model.device_type_str,
             )
+            mark_new(device, registry.similar(serial))
+            registry.add(device)
             registered += 1
             logger.info(f"Registered new device {serial} with model {model.model_name}")
 

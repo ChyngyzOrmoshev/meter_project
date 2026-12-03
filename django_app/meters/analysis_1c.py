@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from .management.commands.sync_1c_statuses import map_category
-from .matching import NO_TYPE, match_1c, norm_serial, type_family
+from .matching import db_type_systems, key_1c, NO_TYPE, match_1c, norm_serial, type_family
 from .models import Device, Region
 from .region_mapping import canonical_1c_name, check_folder, display_name, is_mapped
 
@@ -59,11 +59,12 @@ def _cell(value):
     return '' if value is None or pd.isna(value) else str(value).strip()
 
 
-def read_1c_folder(path):
+def read_1c_folder(path, types=None):
     """
     Читает выгрузку. Возвращает (records, duplicates, errors):
     records = {номер без ведущих нулей: (район, номер как в 1С, тип, категория, лицевой счёт)} - повторный номер
-    считается один раз. Строки без номера (итоги «Количество ПУ» и т. п.) пропускаются.
+    считается один раз. С types (TypeSystems) тот же номер с типом другого производителя - отдельная
+    запись с ключом (номер, 2). Строки без номера (итоги «Количество ПУ» и т. п.) пропускаются.
     """
     records, duplicates, errors = {}, 0, []
     for filename in sorted(os.listdir(path)):
@@ -92,10 +93,11 @@ def read_1c_folder(path):
                 norm = norm_serial(raw)
                 if norm == '0':
                     continue
-                if norm in records:
+                key, is_new = key_1c(records, norm, _cell(model), lambda r: r[2], types)
+                if not is_new:
                     duplicates += 1
                     continue
-                records[norm] = (district, raw, _cell(model), _cell(category), _cell(account))
+                records[key] = (district, raw, _cell(model), _cell(category), _cell(account))
         except Exception as e:
             errors.append(f'{filename}: {e}')
     return records, duplicates, errors

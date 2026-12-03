@@ -190,6 +190,23 @@ class Sync1CTests(TestCase):
         self.assertEqual(meter.category, 'budget')
 
 
+    def test_same_number_of_two_producers_in_1c(self):
+        kuk = device('61007006', '25', 'HXE110 KUK', category='population')
+        sunrise = device('61007006', '26', 'ST12-HW06', category='population')
+        for meter in (kuk, sunrise):
+            Reading.objects.create(device=meter, reading_value=1, direction='aplus',
+                                   timestamp=timezone.now() - timedelta(days=90))
+        self.export('61007006', 'HXE-110 KUK')
+        path = os.path.join(self.base, '2026-12-01', f'{list(expected_1c_files())[1]}.xlsx')
+        pd.DataFrame({'заводской №': ['61007006'], 'счетчик': ['ST-12'], 'Категория': ['Бюджет']}).to_excel(
+            path, index=False)
+        call_command('sync_1c_statuses', '--apply', stdout=io.StringIO())
+        for meter in (kuk, sunrise):
+            meter.refresh_from_db()
+            self.assertEqual((meter.status, meter.category), ('active', 'budget'), meter.askue_id)
+        self.assertNotEqual(kuk.region, sunrise.region)
+
+
 class DebtorAndIssueTests(TestCase):
     def setUp(self):
         self.s12 = device('040561430', '18', 'S12U16')

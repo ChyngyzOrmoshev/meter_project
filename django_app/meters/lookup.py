@@ -11,7 +11,7 @@ from collections import defaultdict
 
 from django.db.models import Q
 
-from .matching import MIN_TAIL, same_number
+from .matching import BRANDS, MIN_TAIL, same_number
 from .models import Device
 
 # Короче этого неполный номер не угадывается (только совпадение целиком)
@@ -23,8 +23,6 @@ SYSTEM_NAMES = {
     '5': 'Hexing POP', '6': 'Inhemeter', '14': 'Star', '18': 'Sanxing_new', '22': 'Sanxing_old',
     '23': 'Энергомера', '24': 'RiseSun', '25': 'Hexing KUK', '26': 'SunRise', '30': 'Kaifa',
 }
-# Системы одного производителя: номер внутри него должен быть один
-BRANDS = {'5': 'Hexing', '25': 'Hexing', '18': 'Sanxing', '22': 'Sanxing'}
 # Как ещё пишут производителя в списках и файлах
 ALIASES = {'cenergo': '23', 'энергомера': '23', 'energomera': '23'}
 
@@ -216,6 +214,46 @@ class Finder:
         if device and not producer and device.serial_number != number:
             return None, 'Счетчик не найден в базе'
         return device, error
+
+
+def same_producer(a, b):
+    """Системы одного производителя. Если система неизвестна, считаем, что может быть тот же."""
+    a, b = str(a or ''), str(b or '')
+    return not a or not b or BRANDS.get(a, a) == BRANDS.get(b, b)
+
+
+class Registry:
+    """
+    Свободен ли номер для регистрации: внутри производителя он один (ведущие нули и приставка
+    не отличие: «83140510121» и «40510121»), у разных производителей может повторяться.
+    """
+
+    def __init__(self, numbers=None):
+        self.finder = Finder(numbers)
+
+    def similar(self, serial):
+        """Приборы с теми же последними 8 цифрами (любого производителя)."""
+        return self.finder._similar(str(serial).strip())
+
+    def taken(self, serial, askue_id, exclude_id=None):
+        """Прибор того же производителя, занимающий номер, или None."""
+        raw = str(serial).strip()
+        key = _key(raw)
+        for d in self.similar(raw):
+            if d.id != exclude_id and same_producer(askue_id, d.askue_id) and (
+                    d.serial_number == raw or (key and same_number(key, _key(d.serial_number)))):
+                return d
+        return None
+
+    def add(self, device):
+        """Учесть только что созданный прибор в заранее прочитанном списке."""
+        if self.finder.buckets is not None:
+            bucket = self.finder._bucket(_key(device.serial_number))
+            self.finder.buckets.setdefault(bucket, []).append(device)
+
+
+def taken_text(device):
+    return f'у этого производителя номер уже занят: {listing([device])}'
 
 
 def finder_for_lines(lines, queryset=None):

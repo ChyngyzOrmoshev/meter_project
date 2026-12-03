@@ -253,14 +253,15 @@ class ScreenTests(TestCase):
         self.assertEqual(self.api(f'/api/v1/devices/{other.serial_number}/').json()['system'], 'Hexing KUK')
 
     def test_api_ambiguous(self):
-        # пока номер в базе уникален, повтор изображаем заглушкой запроса
+        twin = make('40561809', '25')
         Reading.objects.create(device=self.sx, timestamp=timezone.now(), direction='aplus', reading_value=5)
-        with mock.patch('meters.api_v1.system_filter', lambda request, qs: [self.sx, self.hx_same]):
-            self.hx_same = Device(id=self.hx.id, serial_number='40561809', askue_id='25')
-            r = self.api('/api/v1/devices/40561809/')
-            self.assertEqual(r.status_code, 409)
-            data = self.api('/api/v1/readings/latest/?serial=40561809').json()
+        r = self.api('/api/v1/devices/40561809/')
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(sorted(r.json()['systems']), ['Hexing KUK', 'Sanxing_new'])
+        data = self.api('/api/v1/readings/latest/?serial=40561809').json()
         self.assertEqual((data['ambiguous'], data['items'], data['not_found']), (['40561809'], [], []))
+        self.assertEqual(self.api('/api/v1/devices/40561809/?system=Hexing').json()['system'], 'Hexing KUK')
+        self.assertTrue(twin.pk)
 
     def test_api_system_parameter(self):
         self.assertEqual(self.api('/api/v1/devices/40561809/?system=Hexing').status_code, 404)

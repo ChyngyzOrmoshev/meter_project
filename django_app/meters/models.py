@@ -129,7 +129,8 @@ class Device(models.Model):
         ('agriculture', 'Сельхоз'),
         ('other', 'Прочие'),
     ]
-    serial_number = models.CharField(max_length=50, unique=True)
+    # уникален внутри производителя (lookup.Registry); в базе - в паре с системой учёта
+    serial_number = models.CharField(max_length=50)
     model = models.ForeignKey(MeterModel, on_delete=models.SET_NULL, null=True, blank=True)
     nominal_current = models.CharField(max_length=100, blank=True, null=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
@@ -173,6 +174,9 @@ class Device(models.Model):
 
     class Meta:
         db_table = 'devices'
+        constraints = [
+            models.UniqueConstraint(fields=['serial_number', 'askue_id'], name='uniq_device_serial_system'),
+        ]
         indexes = [
             models.Index(fields=['status'], name='idx_devices_status'),
             models.Index(fields=['status', 'region'], name='idx_devices_status_region'),

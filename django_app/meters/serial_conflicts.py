@@ -12,6 +12,7 @@ from django.db import transaction
 
 from . import analysis_1c
 from .management.commands import sync_1c_statuses
+from .matching import db_type_systems, number_of
 from .models import Device, Region, SerialConflict
 from .region_mapping import check_folder
 
@@ -38,7 +39,8 @@ def find_conflicts(records_1c, db_rows):
     Возвращает {id прибора: причина}.
     """
     one_c = defaultdict(list)
-    for norm, (district, raw, model, _category, _account) in records_1c.items():
+    for key, (district, raw, model, _category, _account) in records_1c.items():
+        norm = number_of(key)
         if len(norm) >= TAIL_LEN:
             one_c[norm[-TAIL_LEN:]].append(f'{raw} ({district}, {model or "тип не указан"})')
 
@@ -64,6 +66,21 @@ def find_conflicts(records_1c, db_rows):
     return result
 
 
+def mark_new(device, others):
+    """
+    Новый или переименованный прибор с теми же последними 8 цифрами, что у другого: запрет
+    отключения ставится сразу, не дожидаясь часового пересчёта.
+    """
+    tail = tail_of(device.serial_number)
+    group = [d for d in others if d.id != device.id and tail and tail_of(d.serial_number) == tail]
+    if not group:
+        return
+    group.append(device)
+    reason = f'в базе: {_listing(sorted(d.serial_number for d in group))}'[:REASON_MAX]
+    for item in group:
+        SerialConflict.objects.get_or_create(device=item, defaults={'reason': reason})
+
+
 def latest_full_folder(base_path):
     """Последняя полная и дописанная выгрузка 1С или None."""
     db_names = list(Region.objects.values_list('name', flat=True))
@@ -82,7 +99,7 @@ def refresh(base_path=None):
     folder = latest_full_folder(base_path)
     records, errors = {}, []
     if folder:
-        records, _duplicates, errors = analysis_1c.read_1c_folder(f'{base_path}/{folder}')
+        records, _duplicates, errors = analysis_1c.read_1c_folder(f'{base_path}/{folder}', db_type_systems())
     from_1c = bool(records) and not errors
 
     conflicts = find_conflicts(records if from_1c else {},

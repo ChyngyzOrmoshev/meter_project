@@ -15,6 +15,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from . import analysis_1c
+from .matching import db_type_systems
 from .management.commands import sync_1c_statuses
 from .models import Reading
 from .views import is_allowed_user
@@ -51,7 +52,7 @@ def _load(request):
     key = f'{_cache_key("analysis_1c", path)}:{status}'
     data = None if request.GET.get('refresh') else cache.get(key)
     if data is None:
-        records, duplicates, errors = analysis_1c.read_1c_folder(path)
+        records, duplicates, errors = analysis_1c.read_1c_folder(path, db_type_systems())
         data = {
             'report': analysis_1c.build_report(records, analysis_1c.load_db_devices(), status),
             'duplicates': duplicates,
