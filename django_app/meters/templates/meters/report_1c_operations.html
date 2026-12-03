@@ -1,0 +1,102 @@
+{% extends 'meters/base.html' %}
+{% block content %}
+<h1 class="page-title"><i class="fas fa-exchange-alt"></i> Открытие счетов и замены</h1>
+
+<div class="card-pastel mb-4">
+    <div class="card-body">
+        <form method="get" class="row g-3 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label">Выгрузка 1С</label>
+                <select name="folder" class="form-select form-control-pastel">
+                    {% for name, complete in folders %}
+                    <option value="{{ name }}" {% if name == folder %}selected{% endif %}>{{ name }}{% if not complete %} (неполная){% endif %}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">РЭС / ЭС</label>
+                <select name="district" class="form-select form-control-pastel">
+                    <option value="">Все</option>
+                    {% for name in districts %}
+                    <option value="{{ name }}" {% if name == district %}selected{% endif %}>{{ name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-6 d-flex gap-2">
+                <button type="submit" class="btn btn-pastel-primary"><i class="fas fa-filter"></i> Показать</button>
+                {% if has_data %}
+                <a href="{% url 'report_1c_operations_xlsx' %}?folder={{ folder }}&district={{ district|urlencode }}" class="btn btn-pastel-success"><i class="fas fa-file-excel"></i> Excel</a>
+                {% endif %}
+            </div>
+        </form>
+    </div>
+</div>
+
+{% if not has_data %}
+<div class="alert alert-warning">В каталоге 1c_reports нет выгрузок.</div>
+{% else %}
+
+{% if not folder_complete %}
+<div class="alert alert-warning">Выгрузка за {{ folder }} неполная или в ней есть посторонние файлы: цифры могут быть неполными.</div>
+{% endif %}
+{% for error in errors %}
+<div class="alert alert-danger py-2">{{ error }}</div>
+{% endfor %}
+
+<div class="row g-3 sync-districts mb-4">
+    {% for period in periods %}
+    <div class="col-12 col-md-6 col-xl-3">
+        <div class="card-pastel h-100 sd-card">
+            <div class="card-body">
+                <div class="sd-head"><strong class="sd-name">{{ period.title }}</strong></div>
+                <div class="text-muted small mb-2">{{ period.dates }}</div>
+                <div class="sd-grid">
+                    <div class="sd-item sd-new"><span class="sd-num">{{ period.opened }}</span><span class="sd-label" title="Открыто лицевых счетов">Открытий</span></div>
+                    <div class="sd-item"><span class="sd-num">{{ period.replaced }}</span><span class="sd-label">Замен</span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+{% for section in sections %}
+<div class="card-pastel mb-4">
+    <div class="card-header"><i class="fas fa-table"></i> {{ section.title }}{% if district %} <span class="text-muted small ms-2">{{ district }}</span>{% endif %}</div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-pastel mb-0 ra-table">
+                <thead>
+                    <tr>
+                        <th rowspan="2">{{ section.first }}</th>
+                        {% for period in periods %}<th colspan="2" class="ra-period">{{ period.title }}</th>{% endfor %}
+                    </tr>
+                    <tr>
+                        {% for label in operation_labels %}<th>{{ label }}</th>{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in section.table.rows %}
+                    <tr>
+                        <th scope="row">{{ row.name }}</th>
+                        {% for value in row.cells %}<td class="text-end">{{ value }}</td>{% endfor %}
+                    </tr>
+                    {% endfor %}
+                    <tr class="ra-total">
+                        <th scope="row">{{ section.table.total.name }}</th>
+                        {% for value in section.table.total.cells %}<td class="text-end">{{ value }}</td>{% endfor %}
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endfor %}
+
+<p class="text-muted small">
+    Источник: колонка «регистратор» выгрузки 1С (документы «Открытие счета» и «Замена счетчика», дата документа).
+    Выгрузка показывает текущее состояние: у прибора виден только последний документ, поэтому более ранние открытия и замены,
+    после которых был новый документ, не учитываются. Периоды отсчитываются от даты выгрузки.
+</p>
+{% endif %}
+{% endblock %}

@@ -93,4 +93,6 @@ urlpatterns = [
     path('reports/1c-analysis/xlsx/', views_report_1c.report_1c_analysis_xlsx, name='report_1c_analysis_xlsx'),
     path('reports/1c-analysis/diff/', views_report_1c.report_1c_diff, name='report_1c_diff'),
     path('reports/1c-analysis/diff/xlsx/', views_report_1c.report_1c_diff_xlsx, name='report_1c_diff_xlsx'),
+    path('reports/1c-operations/', views_report_1c.report_1c_operations, name='report_1c_operations'),
+    path('reports/1c-operations/xlsx/', views_report_1c.report_1c_operations_xlsx, name='report_1c_operations_xlsx'),
 ]

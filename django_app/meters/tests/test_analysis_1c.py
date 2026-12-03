@@ -3,6 +3,7 @@ import io
 import os
 import shutil
 import tempfile
+from datetime import date
 from unittest import mock
 
 import openpyxl
@@ -203,3 +204,93 @@ class AnalysisReportTests(TestCase):
         client = Client()
         client.force_login(User.objects.create_user('guest', password='x'))
         self.assertEqual(client.get('/reports/1c-analysis/').status_code, 302)
+
+
+class ParseDocumentTests(SimpleTestCase):
+    def test_open_and_replace(self):
+        self.assertEqual(analysis_1c.parse_document('Открытие счета 81 280 от 15.12.2025 12:00:02'),
+                         ('open', date(2025, 12, 15)))
+        self.assertEqual(analysis_1c.parse_document('Замена счетчика 405 813 от 14.05.2026 13:15:05'),
+                         ('replace', date(2026, 5, 14)))
+
+    def test_other_documents_are_ignored(self):
+        for text in ('Баланс 20 124 от 31.10.2023 23:59:44', 'Перенос абонента 000000001 от 09.09.2026 15:31:29',
+                     'Замена счетчика без даты', '', None):
+            self.assertIsNone(analysis_1c.parse_document(text), text)
+
+    def test_periods(self):
+        spans = [(start, end) for _t, _l, start, end in analysis_1c.periods(date(2026, 1, 10))]
+        self.assertEqual(spans, [
+            (date(2025, 1, 1), date(2025, 12, 31)),
+            (date(2026, 1, 1), date(2026, 1, 10)),
+            (date(2025, 12, 1), date(2025, 12, 31)),   # прошлый месяц через границу года
+            (date(2026, 1, 1), date(2026, 1, 10)),
+        ])
+
+
+@override_settings(CACHES=LOCMEM)
+class OperationsReportTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.base)
+        patcher = mock.patch('meters.management.commands.sync_1c_statuses.BASE_1C_PATH', self.base)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.folder = os.path.join(self.base, '2026-12-03')
+        os.mkdir(self.folder)
+        header = ['лицевой счет', 'заводской №', 'Категория', 'регистратор']
+
+        def write(name, rows):
+            book = openpyxl.Workbook()
+            book.active.append(header)
+            for row in rows:
+                book.active.append(row)
+            book.save(os.path.join(self.folder, name))
+
+        write('Сузак ЭC.xlsx', [
+            ['1', '101', 'Бытовые', 'Открытие счета 1 от 15.05.2025 12:00:00'],     # прошлый год
+            ['1', '102', 'Бытовые', 'Открытие счета 2 от 15.05.2025 12:00:00'],     # тот же счёт - один раз
+            ['2', '103', 'Бытовые', 'Замена счетчика 3 от 31.12.2025 23:00:00'],    # прошлый год
+            ['3', '104', 'Бюджет', 'Замена счетчика 4 от 10.11.2026 10:00:00'],     # год + прошлый месяц
+            ['4', '105', 'Бюджет', 'Открытие счета 5 от 02.12.2026 10:00:00'],      # год + текущий месяц
+            ['5', '106', 'Бюджет', 'Замена счетчика 6 от 04.12.2026 10:00:00'],     # позже даты выгрузки
+            ['6', '107', 'Бытовые', 'Баланс 7 от 31.10.2023 23:59:00'],
+            ['Количество ПУ', None, None, None],
+        ])
+        write('Манас РЭС.xlsx', [
+            ['1', '201', 'Бытовые', 'Замена счетчика 1 от 01.12.2026 10:00:00'],    # счёт «1» другого района
+        ])
+
+    def test_table_by_category_and_district(self):
+        operations, errors = analysis_1c.read_operations(self.folder)
+        self.assertEqual(errors, [])
+        ref = date(2026, 12, 3)
+        table = analysis_1c.operations_table(operations, ref, 'category')
+        rows = {r['name']: r['cells'] for r in table['rows']}
+        #                     прошлый год | с начала года | прошлый месяц | текущий месяц  (открыто, замен)
+        self.assertEqual(rows['Население'], [1, 1, 0, 1, 0, 0, 0, 1])
+        self.assertEqual(rows['Бюджет'], [0, 0, 1, 1, 0, 1, 1, 0])
+        self.assertEqual(table['total']['cells'], [1, 1, 1, 2, 0, 1, 1, 1])
+
+        by_district = analysis_1c.operations_table(operations, ref, 'district')
+        self.assertEqual([r['name'] for r in by_district['rows']], ['01 Манас', '03 Сузак'])
+        only = analysis_1c.operations_table(operations, ref, 'category', '01 Манас')
+        self.assertEqual(only['total']['cells'], [0, 0, 0, 1, 0, 0, 0, 1])
+
+    def test_page_filter_and_excel(self):
+        client = Client()
+        client.force_login(User.objects.create_user('adm', password='x', is_staff=True))
+        response = client.get('/reports/1c-operations/')
+        self.assertContains(response, 'Прошлый год')
+        self.assertContains(response, '01.11.2026 – 30.11.2026')
+        self.assertNotContains(response, '{{')
+        self.assertEqual(len(response.context['sections']), 2)
+        response = client.get('/reports/1c-operations/', {'district': '03 Сузак'})
+        self.assertEqual(len(response.context['sections']), 1)
+        self.assertEqual(response.context['periods'][1]['opened'], 1)
+        response = client.get('/reports/1c-operations/xlsx/')
+        book = openpyxl.load_workbook(io.BytesIO(response.content))
+        self.assertEqual(book.sheetnames, ['По категориям', 'По РЭС - ЭС'])
+        rows = {r[0]: r[1:] for r in book['По категориям'].iter_rows(min_row=3, values_only=True) if r[0]}
+        self.assertEqual(rows['Всего'], (1, 1, 1, 2, 0, 1, 1, 1))

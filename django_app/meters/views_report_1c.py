@@ -1,6 +1,7 @@
-"""Отчёт «Анализ 1С и базы»: страница, списки расхождений и Excel (расчёт - в analysis_1c.py)."""
+"""Отчёты по выгрузке 1С: «Анализ 1С и базы» и «Открытие счетов и замены» (расчёт - в analysis_1c.py)."""
 import hashlib
 import os
+from datetime import date
 from io import BytesIO
 
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -267,3 +268,95 @@ def report_1c_analysis_xlsx(request):
         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     response['Content-Disposition'] = f'attachment; filename="analysis_1c_{folder}.xlsx"'
     return response
+
+
+# ---------- Открытие счетов и замены ----------
+def _load_operations(request):
+    """(folders, folder, дата выгрузки, район, data или None)."""
+    folders, folder, path = _pick_folder(request)
+    if not folder:
+        return folders, folder, None, '', None
+    key = _cache_key('operations_1c', path)
+    data = None if request.GET.get('refresh') else cache.get(key)
+    if data is None:
+        operations, errors = analysis_1c.read_operations(path)
+        data = {'operations': operations, 'errors': errors}
+        cache.set(key, data, CACHE_SEC)
+    district = request.GET.get('district', '')
+    if district not in {op[0] for op in data['operations']}:
+        district = ''
+    return folders, folder, date.fromisoformat(folder), district, data
+
+
+def _operation_sections(operations, ref, district):
+    sections = [{'title': 'По категориям', 'first': 'Категория',
+                 'table': analysis_1c.operations_table(operations, ref, 'category', district)}]
+    if not district:
+        sections.append({'title': 'По РЭС / ЭС', 'first': 'РЭС / ЭС',
+                         'table': analysis_1c.operations_table(operations, ref, 'district')})
+    return sections
+
+
+@login_required
+@user_passes_test(is_allowed_user)
+def report_1c_operations(request):
+    folders, folder, ref, district, data = _load_operations(request)
+    context = {'folders': folders, 'folder': folder, 'district': district, 'has_data': data is not None}
+    if data is not None:
+        sections = _operation_sections(data['operations'], ref, district)
+        total = sections[0]['table']['total']['cells']
+        spans = analysis_1c.periods(ref)
+        context.update({
+            'errors': data['errors'],
+            'folder_complete': dict(folders).get(folder, False),
+            'districts': sorted({op[0] for op in data['operations']}),
+            'periods': [{'title': title, 'dates': dates, 'opened': total[i * 2], 'replaced': total[i * 2 + 1]}
+                        for i, (title, dates, _s, _e) in enumerate(spans)],
+            'operation_labels': [label for _kind, label in analysis_1c.OPERATIONS] * len(spans),
+            'sections': sections,
+        })
+    return render(request, 'meters/report_1c_operations.html', context)
+
+
+@login_required
+@user_passes_test(is_allowed_user)
+def report_1c_operations_xlsx(request):
+    _folders, folder, ref, district, data = _load_operations(request)
+    if data is None:
+        return HttpResponse('Нет выгрузок 1С', status=404)
+    spans = analysis_1c.periods(ref)
+    book = Workbook()
+    book.remove(book.active)
+    for section in _operation_sections(data['operations'], ref, district):
+        sheet = book.create_sheet(section['title'].replace('/', '-'))
+        top, sub = [section['first']], ['']
+        for title, dates, _start, _end in spans:
+            top += [f'{title} ({dates})', '']
+            sub += [label for _kind, label in analysis_1c.OPERATIONS]
+        sheet.append(top)
+        sheet.append(sub)
+        for index in range(len(spans)):
+            sheet.merge_cells(start_row=1, start_column=2 + index * 2, end_row=1, end_column=3 + index * 2)
+        sheet.merge_cells(start_row=1, start_column=1, end_row=2, end_column=1)
+        table = section['table']
+        for row in table['rows'] + [table['total']]:
+            sheet.append([row['name']] + row['cells'])
+        for cell in sheet[sheet.max_row]:
+            cell.font = Font(bold=True)
+        _style_head(sheet, 2)
+        sheet.row_dimensions[1].height = 32
+        sheet.column_dimensions['A'].width = 22
+        for index in range(2, sheet.max_column + 1):
+            sheet.column_dimensions[get_column_letter(index)].width = 18
+        sheet.append([])
+        sheet.append([f'Выгрузка 1С: {folder}' + (f', {district}' if district else '')
+                      + '. У прибора учитывается только последний документ.'])
+
+    output = BytesIO()
+    book.save(output)
+    response = HttpResponse(
+        output.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename="operations_1c_{folder}.xlsx"'
+    return response
+

@@ -477,4 +477,5 @@ body::before {
 [data-bs-theme="dark"] .ra-diff.ra-plus { color: #9be3b5; }
 [data-bs-theme="dark"] .ra-diff.ra-minus { color: #f5a3a3; }
 .ra-empty { color: var(--ink-3); }
+.table.ra-table thead th.ra-period { border-left: 1px solid var(--line); }
 .ra-table a.ra-link { text-decoration: underline dotted; text-underline-offset: 3px; font-weight: 600; }

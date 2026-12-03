@@ -7,6 +7,7 @@
 import os
 import re
 from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -319,3 +320,104 @@ def category_table(report):
 
 def type_table(report):
     return pivot(report, 'type', report['types'], report['districts'], district_is_row=False)
+
+
+# ---------- Открытие лицевых счетов и замены счётчиков ----------
+OPERATIONS = [('open', 'Открыто счетов'), ('replace', 'Замен счётчиков')]
+_DOCUMENT = re.compile(r'^\s*(Открытие сч[её]та|Замена сч[её]тчика)\b.*\bот\s+(\d{2}\.\d{2}\.\d{4})', re.IGNORECASE)
+
+
+def parse_document(text):
+    """«Замена счетчика 405 813 от 14.05.2026 13:15:05» -> ('replace', date). Другие документы - None."""
+    match = _DOCUMENT.match(_cell(text))
+    if not match:
+        return None
+    try:
+        day = datetime.strptime(match.group(2), '%d.%m.%Y').date()
+    except ValueError:
+        return None
+    return ('open' if match.group(1).lower().startswith('открытие') else 'replace'), day
+
+
+def read_operations(path):
+    """
+    Операции из колонки «регистратор»: ([(район, категория, 'open'|'replace', дата)], errors).
+    Открытие считается один раз на лицевой счёт, замена - один раз на заводской номер.
+    В выгрузке у прибора виден только последний документ.
+    """
+    operations, errors, seen = [], [], set()
+    for filename in sorted(os.listdir(path)):
+        if not filename.lower().endswith('.xlsx') or filename.startswith('~$'):
+            continue
+        name = filename[:-5].strip()
+        if not is_mapped(name):
+            errors.append(f'{filename}: района нет в маппинге, файл пропущен')
+            continue
+        district = display_name(canonical_1c_name(name))
+        try:
+            df = pd.read_excel(os.path.join(path, filename), engine='calamine', dtype=str)
+            columns = {str(c).strip().lower(): c for c in df.columns}
+            col_account = next((c for low, c in columns.items() if 'лицев' in low), None)
+            col_serial = next((c for low, c in columns.items() if 'завод' in low), None)
+            col_category = next((c for low, c in columns.items() if 'категория' in low), None)
+            col_document = next((c for low, c in columns.items() if 'регистратор' in low), None)
+            if None in (col_account, col_serial, col_category, col_document):
+                errors.append(f'{filename}: нет колонок «лицевой счет», «заводской №», «Категория» или «регистратор»')
+                continue
+            for account, serial, category, document in zip(
+                    df[col_account], df[col_serial], df[col_category], df[col_document]):
+                parsed = parse_document(document)
+                if not parsed:
+                    continue
+                kind, day = parsed
+                who = _cell(account) if kind == 'open' else _cell(serial)
+                if who:
+                    if (district, kind, who) in seen:
+                        continue
+                    seen.add((district, kind, who))
+                label = CATEGORY_LABELS.get(map_category(_cell(category)), NO_CATEGORY)
+                operations.append((district, label, kind, day))
+        except Exception as e:
+            errors.append(f'{filename}: {e}')
+    return operations, errors
+
+
+def periods(ref):
+    """Четыре периода относительно даты выгрузки `ref`: [(название, подпись дат, начало, конец)]."""
+    month_start = ref.replace(day=1)
+    prev_month_end = month_start - timedelta(days=1)
+    result = [
+        ('Прошлый год', date(ref.year - 1, 1, 1), date(ref.year - 1, 12, 31)),
+        ('Текущий год с начала года', date(ref.year, 1, 1), ref),
+        ('Прошлый месяц', prev_month_end.replace(day=1), prev_month_end),
+        ('Текущий месяц', month_start, ref),
+    ]
+    return [(title, f'{start:%d.%m.%Y} – {end:%d.%m.%Y}', start, end) for title, start, end in result]
+
+
+def operations_table(operations, ref, group, district=None):
+    """
+    Таблица «строки × периоды». group: 'category' или 'district'. В ячейках строки подряд по каждому
+    периоду: открыто счетов, замен. `district` ограничивает одним РЭС.
+    """
+    spans = [(start, end) for _title, _label, start, end in periods(ref)]
+    counts = defaultdict(Counter)
+    rows_seen = set()
+    for op_district, category, kind, day in operations:
+        if district and op_district != district:
+            continue
+        key = category if group == 'category' else op_district
+        rows_seen.add(key)
+        for index, (start, end) in enumerate(spans):
+            if start <= day <= end:
+                counts[key][index, kind] += 1
+
+    if group == 'category':
+        keys = [label for label in CATEGORY_ORDER if label in rows_seen]
+    else:
+        keys = sorted(rows_seen, key=_district_order)
+    rows = [{'name': key, 'cells': [counts[key][index, kind] for index in range(len(spans)) for kind, _l in OPERATIONS]}
+            for key in keys]
+    total = [sum(row['cells'][i] for row in rows) for i in range(len(spans) * len(OPERATIONS))]
+    return {'rows': rows, 'total': {'name': 'Всего', 'cells': total}}
+
