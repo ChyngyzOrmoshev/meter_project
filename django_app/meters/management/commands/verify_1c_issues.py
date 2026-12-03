@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 from meters.models import CompareResult, Device, Reading
-from meters.views import compare_models 
+from meters.views import compare_models
+from meters.views_relay import find_debtor_device 
 
 BASE_1C_PATH = '/app/1c_reports'
 EXPORT_DIR = '/app/exports'
@@ -70,7 +71,7 @@ class Command(BaseCommand):
             # Сценарий А: Не найден, но теперь есть в 1С и в базе
             if issue.action_type == 'not_found':
                 if norm_1c in current_1c_data:
-                    device = Device.objects.filter(serial_number__endswith=norm_1c[-8:]).first()
+                    device = find_debtor_device(current_1c_data[norm_1c]['raw'], None)
                     if device:
                         issue.verified = True
                         issue.save()

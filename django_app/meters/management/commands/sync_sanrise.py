@@ -3,6 +3,7 @@ from django.utils import timezone
 from django.db import connection, transaction
 from meters.models import Device, Reading, SyncStatus
 from meters.utils import get_robot_devices
+from meters.matching import robot_index
 import pyodbc
 import os
 import time
@@ -81,18 +82,7 @@ class Command(BaseCommand):
                 )
                 return
 
-            # Lookup: точное совпадение + последние 8 символов
-            lookup_exact = {}
-            lookup_last8 = {}
-            for d in devices:
-                sn = d.serial_number
-                lookup_exact[sn] = d
-                if len(sn) >= 8:
-                    lookup_last8.setdefault(sn[-8:], d)
-
-            self.stdout.write(
-                f"Built lookup: exact={len(lookup_exact)}, last8={len(lookup_last8)}"
-            )
+            index = robot_index('SunRise')
 
             # ---- Определяем период ----
             last_reading = Reading.objects.filter(
@@ -136,12 +126,7 @@ class Command(BaseCommand):
                 if not db_sn:
                     continue
 
-                # Быстрый lookup вместо find_device
-                device = lookup_exact.get(db_sn)
-                if device is None and len(db_sn) >= 8:
-                    device = lookup_last8.get(db_sn[-8:])
-                if device is None and len(db_sn) < 8:
-                    device = lookup_last8.get(db_sn.zfill(8))
+                device = index.find(db_sn)
                 if device is None:
                     skipped_not_found += 1
                     continue

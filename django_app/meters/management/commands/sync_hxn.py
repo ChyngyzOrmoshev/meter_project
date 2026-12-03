@@ -10,6 +10,7 @@ from django.utils import timezone
 from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 
+from meters.matching import ROBOT_SYSTEMS
 from meters.models import Device, SyncStatus
 
 NOTES = 'Hexing Raw sync'
@@ -159,7 +160,7 @@ class Command(BaseCommand):
         ambiguous = set()
 
         # Строим индекс: точные совпадения и суффиксы от 8 до длины серийника
-        for d in Device.objects.filter(status='active').only('id', 'serial_number'):
+        for d in Device.objects.filter(status='active', askue_id=ROBOT_SYSTEMS['Hexing_POP']).only('id', 'serial_number'):
             sn = str(d.serial_number).strip()
             exact[sn] = d
             for i in range(8, len(sn) + 1):

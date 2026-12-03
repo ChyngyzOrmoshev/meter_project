@@ -127,11 +127,27 @@ class OneCService:
         except Exception as e:
             raise Exception(f"Ошибка проверки долга в 1С ({region_name}): {e}")
 
+        debts = self._debts_by_meter(rows, meters_list)
+        return {m['serial_number']: debts.get(m['serial_number'], unknown) for m in meters_list}
+
+    @staticmethod
+    def _debts_by_meter(rows, meters_list):
+        """
+        {номер из запроса: долг} по ответу checkdebt. Строка ответа относится к счётчику, если
+        совпадает номер (без ведущих нулей) и 1С не назвала другую систему (askue_type_id).
+        """
         def norm(serial):
             return str(serial).strip().lstrip('0')
 
-        debts = {norm(r.get('serial_number')): float(r.get('debt') or 0) for r in rows}
-        return {m['serial_number']: debts.get(norm(m['serial_number']), unknown) for m in meters_list}
+        result = {}
+        for m in meters_list:
+            system = str(m.get('askue_type_id') or '')
+            for r in rows:
+                other = str(r.get('askue_type_id') or '')
+                if norm(r.get('serial_number')) == norm(m['serial_number']) and (
+                        not system or not other or system == other):
+                    result[m['serial_number']] = float(r.get('debt') or 0)
+        return result
 
     def has_1c(self, region_name):
         """Есть ли для района база 1С (иначе данные берутся из локального Subscriber)."""
@@ -154,9 +170,4 @@ class OneCService:
             "askue_type_str": str(m.get('askue_type_str') or ''),
         } for m in meters_list]}
         rows = self._call(db_name, region_name, 'checkdebt', payload)
-        debts = {str(r.get('serial_number')).strip().lstrip('0'): float(r.get('debt') or 0) for r in rows}
-        return {
-            m['serial_number']: debts[str(m['serial_number']).strip().lstrip('0')]
-            for m in meters_list
-            if str(m['serial_number']).strip().lstrip('0') in debts
-        }
+        return self._debts_by_meter(rows, meters_list)

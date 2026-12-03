@@ -11,11 +11,11 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
-from .management.commands.sync_1c_statuses import map_category, norm_serial
+from .management.commands.sync_1c_statuses import map_category
+from .matching import NO_TYPE, match_1c, norm_serial, type_family
 from .models import Device, Region
 from .region_mapping import canonical_1c_name, check_folder, display_name, is_mapped
 
-NO_TYPE = 'Не указан'
 NO_CATEGORY = 'Не указана'
 CATEGORY_LABELS = dict(Device.CATEGORY_CHOICES)
 CATEGORY_ORDER = [label for _code, label in Device.CATEGORY_CHOICES] + [NO_CATEGORY]
@@ -33,34 +33,6 @@ DIFF_KINDS = [
 ]
 # 'diff' - всё, из чего складывается разница количеств
 DIFF_FILTERS = [('diff', 'Только в 1С и только в базе')] + DIFF_KINDS
-
-# Кириллические буквы, которые в названиях типов набирают вместо латинских («СЕ-308»)
-_TO_LATIN = str.maketrans('АВСЕНКМОРТХ', 'ABCEHKMOPTX')
-_TO_CYRILLIC = str.maketrans('ABCEHKMOPTX', 'АВСЕНКМОРТХ')
-
-
-def type_family(name):
-    """
-    Единое название типа ПУ для сравнения 1С и базы. В 1С и в базе один тип пишут по-разному
-    («СЕ-308» / «CE308-S34.746», «ST-12» / «ST12-HW06», «DTZY217» / «DTZY-217 CT»), а исполнения
-    CT и KUK 1С не различает, поэтому они объединяются.
-    """
-    s = str(name or '').upper().translate(_TO_LATIN)
-    s = re.sub(r'\s+', '', s)
-    if not s or s == 'NAN':
-        return NO_TYPE
-    s = re.sub(r'380B$', '', s)
-    s = s.replace('KUK', '').replace('-', '').replace('"', '').replace(',', '.')
-    s = re.sub(r'CT(/VT)?$', '', s)
-    s = s.replace('P12SO1', 'P12S01')
-    match = re.match(r'(CE\d{3}|ST12|ST34|ST3C)', s)
-    if match:
-        return match.group(1)
-    # русское название («СЭТ4ТМ», «Гамма»): всё кириллицей, чтобы не смешивать алфавиты
-    if re.search('[А-ЯЁ]', s):
-        s = s.translate(_TO_CYRILLIC)
-    return s or NO_TYPE
-
 
 def available_folders(base_path, limit=15):
     """Папки выгрузок, новые первыми: [(имя, полная ли выгрузка)]."""
@@ -130,9 +102,9 @@ def read_1c_folder(path):
 
 
 def load_db_devices():
-    """[(id, номер, тип, код категории, район, статус)] по всем приборам базы."""
+    """[(id, номер, тип, код категории, район, статус, система)] по всем приборам базы."""
     return list(Device.objects.values_list(
-        'id', 'serial_number', 'model__model_name', 'category', 'region__name', 'status'))
+        'id', 'serial_number', 'model__model_name', 'category', 'region__name', 'status', 'askue_id'))
 
 
 def build_report(records, db_rows, status='active'):
@@ -140,14 +112,10 @@ def build_report(records, db_rows, status='active'):
     Сравнение выгрузки 1С с базой. `status` ('active' или 'all') - какие приборы базы считаются
     в количествах и в «только в базе»; поиск номера из 1С идёт по всем приборам.
     """
-    by_raw, by_norm, by_last8 = {}, defaultdict(list), defaultdict(list)
-    for row in db_rows:
-        raw = str(row[1]).strip()
-        by_raw[raw] = row
-        norm = norm_serial(raw)
-        by_norm[norm].append(row)
-        if len(norm) >= 8:
-            by_last8[norm[-8:]].append(row)
+    # тот же поиск, что и в sync_1c_statuses
+    matched = match_1c({norm: (raw, model) for norm, (_d, raw, model, _c, _a) in records.items()}, db_rows,
+                       serial=lambda r: r[1], system=lambda r: r[6], model=lambda r: r[2],
+                       active=lambda r: r[5] == 'active')
 
     cat = {'c1': Counter(), 'db': Counter()}      # (район, категория) -> количество
     types = {'c1': Counter(), 'db': Counter()}    # (район, семейство типа) -> количество
@@ -170,17 +138,7 @@ def build_report(records, db_rows, status='active'):
         stats = match[district]
         stats['total_1c'] += 1
 
-        # тот же порядок поиска, что и в sync_1c_statuses
-        if raw in by_raw:
-            found = [by_raw[raw]]
-        elif norm in by_norm:
-            found = by_norm[norm]
-        elif len(norm) >= 8 and norm[-8:] in by_last8:
-            found = by_last8[norm[-8:]]
-        elif len(norm) < 8 and norm.zfill(8) in by_last8:
-            found = by_last8[norm.zfill(8)]
-        else:
-            found = []
+        found = matched.get(norm, [])
 
         if not found:
             stats['only_1c'] += 1
@@ -202,7 +160,7 @@ def build_report(records, db_rows, status='active'):
             detail('category_diff', district, raw, model, label, account,
                    f'в базе категория: {CATEGORY_LABELS.get(device[3], NO_CATEGORY)}', device[0])
 
-    for device_id, serial, model, category_code, region, device_status in db_rows:
+    for device_id, serial, model, category_code, region, device_status, _system in db_rows:
         if status == 'active' and device_status != 'active':
             continue
         district = display_name(region)

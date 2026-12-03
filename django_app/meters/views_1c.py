@@ -22,6 +22,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill
 
 from .models import CompareResult, Device, Region, Reading, SyncStatus
+from .matching import SerialIndex, db_type_systems
 from .views import is_allowed_user, compare_models
 
 
@@ -116,17 +117,8 @@ def compare_1c(request):
 
         # --- Индексы устройств ---
         devices = Device.objects.filter(status__in=['active', 'temporary_off']).select_related('model', 'region')
-        devices_by_norm = {}
-
-        def norm_serial(s):
-            if not s:
-                return ''
-            digits = re.sub(r'\D', '', str(s))
-            return digits.lstrip('0') or '0'
-
-        for d in devices:
-            norm = norm_serial(d.serial_number)
-            devices_by_norm[norm] = d
+        index = SerialIndex(devices)
+        types = db_type_systems()
 
         today = timezone.now().date()
         created_count = 0
@@ -148,10 +140,12 @@ def compare_1c(request):
             account_1c = str(row[account_col]).strip() if account_col and not pd.isna(row[account_col]) else ''
             subscriber_1c = str(row[subscriber_col]).strip() if subscriber_col and not pd.isna(row[subscriber_col]) else ''
 
-            # Поиск устройства
-            device = None
-            norm = norm_serial(serial_1c)
-            device = devices_by_norm.get(norm)
+            # Поиск устройства: из одинаковых номеров берём тот, чья система соответствует типу из 1С.
+            # Если такого нет, показываем найденный - получится заявка «исправьте тип в 1С».
+            same = index.all_same(serial_1c)
+            allowed = types.allowed(model_1c)
+            fitting = [d for d in same if allowed is None or str(d.askue_id) in allowed]
+            device = (fitting or same or [None])[0]
 
             # --- Определяем тип заявки ---
             found = device is not None

@@ -31,7 +31,8 @@ from django.utils import timezone
 from dotenv import load_dotenv
 
 from meters.models import Reading, SyncStatus
-from meters.utils import get_robot_devices, is_risesun_device
+from meters.matching import robot_index
+from meters.utils import get_robot_devices
 
 logger = logging.getLogger(__name__)
 
@@ -106,12 +107,7 @@ class Command(BaseCommand):
             self.stdout.write('No RiseSun devices in DB, skipping')
             self._update_status('idle', 0, None)
             return
-        device_map = {}
-        device_map_last8 = {}
-        for d in devices:
-            device_map[d.serial_number] = d
-            if len(d.serial_number) >= 8:
-                device_map_last8.setdefault(d.serial_number[-8:], d)
+        index = robot_index('RiseSun')
 
         # ---- Период в Bishkek naive ----
         last_reading = Reading.objects.filter(notes=NOTES).order_by('-timestamp').first()
@@ -156,14 +152,10 @@ class Command(BaseCommand):
                 skipped_bad += 1
                 continue
 
-            # Быстрый lookup: точное → last8
-            device = device_map.get(sn)
-            if device is None and len(sn) >= 8:
-                device = device_map_last8.get(sn[-8:])
-            if device is None and len(sn) < 8:
-                device = device_map_last8.get(sn.zfill(8))
+            # Только среди приборов RiseSun
+            device = index.find(sn)
 
-            if device is None or not is_risesun_device(device):
+            if device is None:
                 skipped_no_device += 1
                 if self.verbose:
                     self.stdout.write(f'  ⚠️ skip {sn} (not RiseSun)')

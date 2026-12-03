@@ -12,6 +12,7 @@ from django.db import connection, transaction
 from dotenv import load_dotenv
 from meters.models import SyncStatus
 from meters.utils import get_robot_devices
+from meters.matching import robot_index
 
 ROBOT_NAME = 'Sanxing_new_100A'
 NOTES = 'Website sync'
@@ -187,13 +188,9 @@ class Command(BaseCommand):
 
     def _parse_import(self, zip_content):
         devices = get_robot_devices(ROBOT_NAME)
-        by_full = {d.serial_number: d for d in devices}
-        by_last8 = {}
-        for d in devices:
-            if len(d.serial_number) >= 8:
-                by_last8[d.serial_number[-8:]] = d
+        index = robot_index(ROBOT_NAME)
 
-        self.stdout.write(f"   Загружено устройств: {len(by_full):,}")
+        self.stdout.write(f"   Загружено устройств: {len(devices):,}")
 
         sql = """
             INSERT INTO readings (device_id, timestamp, direction, reading_value, notes)
@@ -244,11 +241,7 @@ class Command(BaseCommand):
                             elem.clear()
                             continue
 
-                        device = by_full.get(sn)
-                        if not device and len(sn) >= 8:
-                            device = by_last8.get(sn[-8:])
-                        if not device and len(sn) < 8:
-                            device = by_last8.get(sn.zfill(8))
+                        device = index.find(sn)
 
                         if not device:
                             stats['no_device'] += 1

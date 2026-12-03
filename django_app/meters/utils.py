@@ -1,4 +1,5 @@
 from django.db.models import Q
+from .matching import ROBOT_SYSTEMS
 from .models import Device
 
 
@@ -57,38 +58,10 @@ def is_risesun_device(device):
 
 def get_robot_devices(robot_name, status='active'):
     """
-    Возвращает QuerySet устройств, которые должны обрабатываться указанным роботом.
-    Используются поля askue_id и api_id для идентификации производителя/типа,
-    а для SunRise — дополнительно префиксы серийного номера.
+    Устройства системы, которую обслуживает робот. Система прибора - только askue_id:
+    api_id у Sanxing_old и Sanxing_new одинаковый (SX).
     """
-    qs = Device.objects.filter(status=status).select_related('model')
-
-    # SunRise: askue_id=26, api_id начинается с SR, ИЛИ префиксы 0861/0862/0863
-    if robot_name == 'SunRise':
-        condition = (
-            Q(askue_id='26')
-            | Q(api_id__istartswith='SR')
-            | Q(serial_number__startswith='0861')
-            | Q(serial_number__startswith='0862')
-            | Q(serial_number__startswith='0863')
-        )
-        return qs.filter(condition)
-
-    # Маппинг: robot_name -> условия фильтрации
-    filters = {
-        'RiseSun': Q(askue_id='24') | Q(api_id__istartswith='RS'),
-        'cEnergo': Q(askue_id='23') | Q(api_id__istartswith='EM'),
-        'Hexing_KUK': Q(askue_id='25') | Q(api_id__istartswith='UK'),
-        'Hexing_POP': Q(askue_id='5') | Q(api_id__istartswith='HX'),
-        'Sanxing_old': Q(askue_id='22') | Q(api_id__istartswith='SX'),
-        'Sanxing_new_100A': Q(askue_id='18') | Q(api_id__istartswith='SX'),
-        'Sanxing_new_5A': Q(askue_id='18') | Q(api_id__istartswith='SX'),
-        'Star': Q(askue_id='14') | Q(api_id__istartswith='ST'),
-        'Inhemeter': Q(askue_id='6') | Q(api_id__istartswith='IM'),
-        'Kaifa': Q(askue_id='30') | Q(api_id__istartswith='KF'),
-    }
-
-    condition = filters.get(robot_name)
-    if condition:
-        return qs.filter(condition)
-    return Device.objects.none()
+    system = ROBOT_SYSTEMS.get(robot_name)
+    if not system:
+        return Device.objects.none()
+    return Device.objects.filter(status=status, askue_id=system).select_related('model')

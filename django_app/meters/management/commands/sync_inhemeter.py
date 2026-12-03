@@ -28,6 +28,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 from dotenv import load_dotenv
 
+from meters.matching import robot_index
 from meters.models import Device, Reading, SyncStatus
 
 logger = logging.getLogger(__name__)
@@ -92,10 +93,8 @@ class Command(BaseCommand):
         self.stdout.write('🔄 Starting Inhemeter sync...')
 
         # ---- Lookup наших активных устройств по нормализованному номеру ----
-        our = {}
-        for d in Device.objects.filter(status='active').only('id', 'serial_number'):
-            our[norm_serial(d.serial_number)] = d
-        self.stdout.write(f'🔎 Устройств в нашей БД: {len(our):,}')
+        index = robot_index('Inhemeter')
+        self.stdout.write(f'🔎 Устройств в нашей БД: {len(index.by_raw):,}')
 
         # ---- Период ----
         last_reading = Reading.objects.filter(notes=NOTES).order_by('-timestamp').first()
@@ -150,7 +149,7 @@ class Command(BaseCommand):
                 skipped_bad += 1
                 continue
 
-            device = our.get(norm_serial(device_num))
+            device = index.find(str(device_num).strip(), ending=False)
             if device is None:
                 skipped_no_device += 1
                 if self.verbose:

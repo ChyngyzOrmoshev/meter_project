@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 from meters.models import SyncStatus
 from meters.utils import get_robot_devices
+from meters.matching import robot_index
 
 logger = logging.getLogger(__name__)
 
@@ -145,11 +146,7 @@ class Command(BaseCommand):
             self.stdout.write("⚠️ Нет устройств Star в БД")
             return 0
 
-        devices_by_full = {d.serial_number: d for d in devices}
-        devices_by_last8 = {}
-        for d in devices:
-            if len(d.serial_number) >= 8:
-                devices_by_last8.setdefault(d.serial_number[-8:], d)
+        index = robot_index('Star')
 
         sql = """
             INSERT INTO readings (device_id, timestamp, direction, reading_value, notes)
@@ -178,11 +175,7 @@ class Command(BaseCommand):
                         val_str = value_elem.text
                         ts_str = timestamp_elem.text
                         
-                        device = devices_by_full.get(meter_no)
-                        if not device and len(meter_no) >= 8:
-                            device = devices_by_last8.get(meter_no[-8:])
-                        if not device and len(meter_no) < 8:
-                            device = devices_by_last8.get(meter_no.zfill(8))
+                        device = index.find(meter_no)
                         
                         if device:
                             try:

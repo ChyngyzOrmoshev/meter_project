@@ -19,6 +19,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_POST
 
 from .models import Device, Reading, Region, RelayTask, RelayCommandHistory, CompareResult
+from .matching import MIN_TAIL, SerialIndex, norm_serial
 from .models import SerialConflict
 from .relay_queue import supersede_tasks, inflight_tasks, last_off_snapshot, READY_NOTE, is_ct_meter, CT_METER_TEXT
 from .relay_queue import conflict_message, serial_conflict_message
@@ -77,6 +78,21 @@ def relay_region_denied(user, device):
     return not (device.region and device.region.name == user_region)
 
 
+def find_debtor_device(serial_1c, askue_type_id):
+    """
+    Прибор должника из 1С. Ищется только в системе, которую назвала 1С (askue_type_id; в локальной
+    базе ЖПЭС его нет): номер целиком, без ведущих нулей, иначе единственный с таким окончанием.
+    """
+    norm = norm_serial(serial_1c)
+    if norm == '0':
+        return None
+    devices = Device.objects.select_related('model', 'region')
+    if askue_type_id:
+        devices = devices.filter(askue_id=str(askue_type_id).strip())
+    candidates = devices.filter(serial_number__endswith=norm[-MIN_TAIL:])
+    return SerialIndex(list(candidates)).find(serial_1c)
+
+
 @login_required
 @user_passes_test(can_manage_relay)
 def relay_mass_get_subscribers(request):
@@ -101,10 +117,7 @@ def relay_mass_get_subscribers(request):
             serial_1c = str(d.get('device__serial_number') or d.get('serial_number')).strip()
             norm_serial = re.sub(r'\D', '', serial_1c).lstrip('0')
             
-            # Умный поиск в нашей базе (сначала точный, потом без ведущих нулей)
-            device = Device.objects.filter(serial_number=serial_1c).first()
-            if not device and norm_serial:
-                device = Device.objects.filter(serial_number__endswith=norm_serial).first()
+            device = find_debtor_device(serial_1c, d.get('askue_type_id'))
 
             if device:
                 # Тип ПУ и ампераж: из ответа 1С, если она их вернула, иначе из карточки прибора
@@ -552,20 +565,20 @@ def relay_api_status(request):
 
     # 2. Если активных задач нет, пробуем узнать статус напрямую из API (Hexing/SunRise)
     try:
-        if device.askue_id == '25' or (device.api_id and device.api_id.upper().startswith('UK')):
+        if device.askue_id == '25':
             service = HexingService()
             status_str = service.get_relay_status_from_db(device.serial_number)
             if status_str != 'unknown':
                 return JsonResponse({'status': status_str, 'provider': 'Hexing', 'device': device_info})
         
-        elif device.askue_id == '26' or (device.api_id and device.api_id.upper().startswith('SR')):
+        elif device.askue_id == '26':
             service = SunRiseService()
             state = service.get_relay_state(device.serial_number)
             # 2 — готов к включению: команда принята, ждёт нажатия кнопки на счётчике
             status = {1: 'on', 0: 'off', 2: 'ready'}.get(state, 'unknown')
             return JsonResponse({'status': status, 'provider': 'SunRise', 'device': device_info})
             
-        elif device.askue_id == '23' or (device.api_id and device.api_id.upper().startswith('EM')):
+        elif device.askue_id == '23':
             service = CEnergoService()
             status_str = service.get_status(device.serial_number)
             if status_str != 'unknown':

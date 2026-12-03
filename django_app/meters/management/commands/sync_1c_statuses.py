@@ -8,6 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from django.db.models import OuterRef, Subquery
 from django.db import transaction
+from meters.matching import SerialIndex, match_1c, norm_serial
 from meters.models import Device, Reading, Region, SyncStatus
 from meters.region_mapping import (REGION_MAPPING, REVERSE_REGION_MAPPING, canonical_1c_name, check_folder,
                                    display_name, today_folder)
@@ -27,16 +28,6 @@ def get_district_key(name):
     """Единое название района для статистики и таблицы: имя из нашей БД («03 Сузак»);
     файл «Сузак ЭC» (латинская C) и район из БД склеиваются в одну строку."""
     return display_name(name)
-
-def norm_serial(s):
-    if pd.isna(s) or str(s).strip() == '':
-        return '0'
-    s = str(s).strip()
-    try:
-        return str(int(float(s.replace(',', '.'))))
-    except ValueError:
-        digits = re.sub(r'\D', '', s)
-        return digits.lstrip('0') or '0'
 
 def map_category(cat_1c):
     if not cat_1c or pd.isna(cat_1c): return None
@@ -212,13 +203,11 @@ class Command(BaseCommand):
             last_ts=Subquery(last_ts_subquery), last_val=Subquery(last_val_subquery)
         ))
         
-        devices_map, devices_map_norm, devices_map_last8 = {}, {}, {}
-        for d in our_devices:
-            raw_sn = str(d.serial_number).strip()
-            devices_map[raw_sn] = d
-            norm = norm_serial(raw_sn)
-            devices_map_norm.setdefault(norm, []).append(d)
-            if len(norm) >= 8: devices_map_last8.setdefault(norm[-8:], []).append(d)
+        # Номер из 1С относится только к прибору той системы, где бывает такой тип счётчика
+        matched = match_1c(
+            {norm: (info['raw'], info['model']) for norm, info in active_1c_serials.items()}, our_devices,
+            serial=lambda d: d.serial_number, system=lambda d: d.askue_id,
+            model=lambda d: d.model.model_name if d.model else '', active=lambda d: d.status == 'active')
 
         apply_changes = bool(options.get('apply'))
         agg_by_district = {dist: aggregate_names(entries) for dist, entries in district_entries.items()}
@@ -236,12 +225,9 @@ class Command(BaseCommand):
 
         # 3. Сверка
         for norm_1c, info in active_1c_serials.items():
-            found_devices = []
             raw_1c = info['raw']
-            if raw_1c in devices_map: found_devices = [devices_map[raw_1c]]
-            elif norm_1c in devices_map_norm: found_devices = devices_map_norm[norm_1c]
-            elif len(norm_1c) >= 8 and norm_1c[-8:] in devices_map_last8: found_devices = devices_map_last8[norm_1c[-8:]]
-            elif len(norm_1c) < 8 and norm_1c.zfill(8) in devices_map_last8: found_devices = devices_map_last8[norm_1c.zfill(8)]
+            found_devices = matched.get(norm_1c, [])
+
             
             target_region = get_region_by_district(info['district'], db_regions)
             target_category = map_category(info['category'])
@@ -306,6 +292,22 @@ class Command(BaseCommand):
                 new_meters.append({'serial_1c': raw_1c, 'norm_1c': norm_1c, 'district_1c': info['district'], 'model_1c': info['model'], 'category_1c': info['category']})
                 district_stats[dist_key]['new'] += 1
 
+        # Прибор, номер которого в 1С есть, но с типом другой системы: чужие данные к нему не
+        # применяются, но и отключать его как «нет в 1С» нельзя - это надо проверить человеку
+        db_index = SerialIndex(our_devices)
+        conflicts_rows, held_ids = [], set()
+        for norm_1c, info in active_1c_serials.items():
+            if norm_1c in matched:
+                continue
+            for d in db_index.exact(info['raw']) + db_index.same_tail(info['raw']):
+                if d.id not in matched_device_ids:
+                    held_ids.add(d.id)
+                    conflicts_rows.append({
+                        'serial_1c': info['raw'], 'district_1c': info['district'], 'model_1c': info['model'],
+                        'serial_db': d.serial_number, 'model_db': d.model.model_name if d.model else '',
+                        'askue_db': d.askue_id,
+                    })
+
         # 4. Ищем пропавших
         for d in our_devices:
             if d.id not in matched_device_ids and d.status == 'active':
@@ -332,7 +334,7 @@ class Command(BaseCommand):
                 
                 district_stats[dist_key]['missing'] += 1
                 
-                if days_since > 30: 
+                if days_since > 30 and d.id not in held_ids:
                     to_deactivate.append(d)
                     district_stats[dist_key]['deactivated'] += 1
 
@@ -344,6 +346,8 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING(f'⛔ {blocked}'))
 
         # 5. Сохраняем CSV
+        if conflicts_rows:
+            pd.DataFrame(conflicts_rows).to_csv(os.path.join(EXPORT_DIR, 'type_mismatch.csv'), index=False, sep=';', encoding='utf-8-sig')
         if new_meters: pd.DataFrame(new_meters).to_csv(os.path.join(EXPORT_DIR, 'new_meters.csv'), index=False, sep=';', encoding='utf-8-sig')
         if missing_in_1c:
             df_m = pd.DataFrame(missing_in_1c).sort_values(by=['days_since_last'], ascending=False)
@@ -399,6 +403,7 @@ class Command(BaseCommand):
                                   'feeders': sum(len(h.created['feeders']) for h in hierarchies.values()),
                                   'tps': sum(len(h.created['tps']) for h in hierarchies.values())},
             'hierarchy_duplicates': len(duplicates_rows),
+            'type_mismatch_count': len(held_ids),
         }
         with open(os.path.join(EXPORT_DIR, 'sync_1c_result.json'), 'w', encoding='utf-8') as f:
             json.dump(result_data, f, ensure_ascii=False)

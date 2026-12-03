@@ -3,6 +3,7 @@ from django.utils import timezone
 from django.db import connection, transaction
 from meters.models import Device, Reading, SyncStatus
 from meters.utils import get_robot_devices
+from meters.matching import robot_index
 import pyodbc
 import os
 import time
@@ -71,12 +72,7 @@ class Command(BaseCommand):
                 )
                 return
 
-            devices_map = {}
-            devices_map_last8 = {}
-            for d in devices:
-                devices_map[d.serial_number] = d
-                if len(d.serial_number) >= 8:
-                    devices_map_last8.setdefault(d.serial_number[-8:], d)
+            index = robot_index('cEnergo')
 
             # ---- Период ----
             last_reading = Reading.objects.filter(
@@ -121,11 +117,7 @@ class Command(BaseCommand):
 
             for row in cursor:
                 sn = row.SerialNumber.strip()
-                device = devices_map.get(sn)
-                if not device and len(sn) >= 8:
-                    device = devices_map_last8.get(sn[-8:])
-                if not device and len(sn) < 8:
-                    device = devices_map_last8.get(sn.zfill(8))
+                device = index.find(sn)
                 if not device:
                     skipped += 1
                     continue

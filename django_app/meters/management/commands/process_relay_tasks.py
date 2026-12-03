@@ -288,7 +288,7 @@ class Command(BaseCommand):
         action = task.action
 
         # 1. Hexing KUK (HES)
-        if device.askue_id == '25' or (device.api_id and device.api_id.upper().startswith('UK')):
+        if device.askue_id == '25':
             service = HexingService()
 
             # Фаза 2: команда уже принята (ACK) — запрашиваем результат тем же XML
@@ -329,7 +329,7 @@ class Command(BaseCommand):
             )
 
         # 2. SunRise
-        elif device.askue_id == '26' or (device.api_id and device.api_id.upper().startswith('SR')):
+        elif device.askue_id == '26':
             service = SunRiseService()
 
             # Фаза 2: команда отправлена — читаем фактическое состояние реле (в реальном
@@ -392,7 +392,7 @@ class Command(BaseCommand):
             return 'deferred'
 
         # 3. RiseSun
-        elif device.askue_id == '24' or (device.api_id and device.api_id.upper().startswith('RS')):
+        elif device.askue_id == '24':
             service = RiseSunService()
 
             # Фаза 2: пакет принят MMWS (202) — опрашиваем его статус (регламент: не чаще раза
@@ -443,7 +443,7 @@ class Command(BaseCommand):
             return 'deferred'
 
         # 4. cEnergo (Энергомера)
-        elif device.askue_id == '23' or (device.api_id and device.api_id.upper().startswith('EM')):
+        elif device.askue_id == '23':
             service = CEnergoService()
 
             # Фаза 2: cEnergo приняла команду в свою очередь (повтор каждые 5 мин, окно 10 мин,
@@ -486,7 +486,7 @@ class Command(BaseCommand):
                 return 'deferred'
 
         # 5. Sanxing (SanPlat) - Работает быстро через HTTP (requests + ddddocr)
-        elif device.askue_id == '22' or (device.api_id and device.api_id.upper().startswith('SX')):
+        elif device.askue_id == '22':
             service = SanxingService()
             service.set_relay(device.serial_number, action)
             time.sleep(3) # Короткая пауза для сервера Sanxing

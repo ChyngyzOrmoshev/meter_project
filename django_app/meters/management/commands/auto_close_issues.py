@@ -1,9 +1,9 @@
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 from django.db.models import Q
+from meters.matching import SerialIndex, db_type_systems
 from meters.models import CompareResult, Device, Reading
 from datetime import timedelta
-import re
 
 class Command(BaseCommand):
     help = 'Автоматически закрывает заявки оффлайн и not_found, если условия выполнены'
@@ -61,29 +61,15 @@ class Command(BaseCommand):
 
         # Индексы активных устройств
         devices = Device.objects.filter(status='active')
-        devices_by_norm = {}
-        # devices_by_suffix = {}
-
-        def norm_serial(s):
-            return re.sub(r'\D', '', str(s)).lstrip('0') or '0'
-
-        for d in devices:
-            norm = norm_serial(d.serial_number)
-            devices_by_norm[norm] = d
-            # for i in range(8, min(len(norm), 16)):
-            #     suffix = norm[-i:]
-            #     if suffix not in devices_by_suffix:
-            #         devices_by_suffix[suffix] = d
+        index = SerialIndex(devices.select_related('model', 'region'))
+        types = db_type_systems()
 
         for issue in issues:
             serial_1c = issue.serial_1c
-            norm = norm_serial(serial_1c)
-            device = devices_by_norm.get(norm)
-            # if not device and len(norm) >= 8:
-            #     suffix = norm[-8:]
-            #     device = devices_by_suffix.get(suffix)
-            # if not device:
-            #     device = devices_by_suffix.get(norm)
+            # прибор той системы, где бывает тип из 1С: похожий номер другой системы заявку не закрывает
+            allowed = types.allowed(issue.model_1c)
+            device = next((d for d in index.all_same(serial_1c)
+                           if allowed is None or str(d.askue_id) in allowed), None)
 
             if device:
                 # Нашли устройство – обновляем заявку и закрываем
