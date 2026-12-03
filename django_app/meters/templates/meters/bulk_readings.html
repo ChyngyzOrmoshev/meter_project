@@ -37,6 +37,7 @@
                 <label class="form-label">Данные (каждая строка: номер пробел значение)</label>
                 <textarea name="readings_text" class="form-control form-control-pastel" rows="8"
                     placeholder="084600001431 123.45"></textarea>
+                <div class="form-text">Если номер есть у нескольких производителей, допишите его после значения: «40561809 123.45 Hexing».</div>
             </div>
             <div class="mb-3">
                 <label class="form-label">Направление</label>
@@ -65,6 +66,7 @@
                 <label class="form-label">Excel-файл (.xlsx, .xls)</label>
                 <input type="file" name="excel_file" class="form-control form-control-pastel" accept=".xlsx,.xls"
                     required>
+                <div class="form-text">Если номер есть у нескольких производителей, добавьте в файл колонку «Производитель».</div>
             </div>
             <button type="submit" class="btn btn-pastel-primary"><i class="fas fa-upload"></i> Загрузить и
                 проанализировать</button>

@@ -90,11 +90,11 @@ class SerialIndex:
 
     def __init__(self, items, serial=lambda item: item.serial_number):
         self.serial = serial
-        self.by_raw, self.by_norm, self.by_tail = {}, defaultdict(list), defaultdict(list)
+        self.by_raw, self.by_norm, self.by_tail = defaultdict(list), defaultdict(list), defaultdict(list)
         for item in items:
             raw = str(serial(item)).strip()
             norm = norm_serial(raw)
-            self.by_raw[raw] = item
+            self.by_raw[raw].append(item)
             self.by_norm[norm].append((norm, item))
             if len(norm) >= MIN_TAIL:
                 self.by_tail[norm[-MIN_TAIL:]].append((norm, item))
@@ -103,13 +103,13 @@ class SerialIndex:
         """Совпадение целиком (точное, иначе без ведущих нулей)."""
         raw = str(number).strip()
         if raw in self.by_raw:
-            return [self.by_raw[raw]]
+            return list(self.by_raw[raw])
         return [item for _norm, item in self.by_norm.get(norm_serial(raw), [])]
 
     def all_same(self, number):
         """Все записи одного номера: «как есть» первой, затем отличающиеся ведущими нулями."""
         raw = str(number).strip()
-        found = [self.by_raw[raw]] if raw in self.by_raw else []
+        found = list(self.by_raw.get(raw, []))
         return found + [item for _norm, item in self.by_norm.get(norm_serial(raw), []) if item not in found]
 
     def by_ending(self, number):
@@ -127,8 +127,6 @@ class SerialIndex:
     def find(self, number, ending=True):
         """Единственный подходящий прибор или None (неоднозначный номер никого не выбирает)."""
         raw = str(number).strip()
-        if raw in self.by_raw:
-            return self.by_raw[raw]
         found = self.exact(raw)
         if not found and ending:
             found = self.by_ending(raw)
@@ -143,14 +141,12 @@ class RobotIndex(SerialIndex):
 
     def find(self, number, ending=True):
         raw = str(number).strip()
-        device = self.by_raw.get(raw)
-        if device is None:
-            found = self.exact(raw)
-            if len(found) > 1:  # дубли с ведущим нулём внутри одной системы: берём действующий
-                found = [d for d in found if d.status == 'active']
-            elif not found and ending:
-                found = self.by_ending(raw)
-            device = found[0] if len(found) == 1 else None
+        found = self.exact(raw)
+        if len(found) > 1:  # дубли с ведущим нулём внутри одной системы: берём действующий
+            found = [d for d in found if d.status == 'active']
+        elif not found and ending:
+            found = self.by_ending(raw)
+        device = found[0] if len(found) == 1 else None
         return device if device is not None and device.status == 'active' else None
 
 
@@ -209,8 +205,8 @@ def match_1c(records, devices, serial, system, model, active):
         # запись «как есть», берётся только она: дубль с ведущим нулём той же системы не трогаем
         same = [d for d in index.all_same(raw) if fits(d, allowed_by_key[key])]
         if same:
-            as_written = index.by_raw.get(str(raw).strip())
-            result[key] = [as_written] if as_written in same else same
+            as_written = [d for d in index.by_raw.get(str(raw).strip(), []) if d in same]
+            result[key] = as_written or same
             claimed.update(id(d) for d in same)  # дубль не должен достаться другому номеру
 
     wanted, claims = {}, defaultdict(int)

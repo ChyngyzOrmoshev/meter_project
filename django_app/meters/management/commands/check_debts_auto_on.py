@@ -89,11 +89,28 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(f"🎉 Создано задач на включение: {tasks_created}"))
 
+    @staticmethod
+    def batches(devs):
+        """
+        Пачки по CHECK_BATCH. Ответ 1С разбирается по номеру, а у разных производителей номера
+        совпадают, поэтому приборы с одним номером попадают в разные пачки.
+        """
+        batches = []  # [(приборы, номера)]
+        for d in devs:
+            number = d.serial_number.strip().lstrip('0')
+            for chunk, numbers in batches:
+                if len(chunk) < CHECK_BATCH and number not in numbers:
+                    chunk.append(d)
+                    numbers.add(number)
+                    break
+            else:
+                batches.append(([d], {number}))
+        return [chunk for chunk, _numbers in batches]
+
     def paid_in_1c(self, onec, region_name, devs):
         """Оплатившие по ответу 1С. Счётчик, которого нет в ответе, не включается. Ошибка 1С — район пропускается."""
         paid = []
-        for i in range(0, len(devs), CHECK_BATCH):
-            chunk = devs[i:i + CHECK_BATCH]
+        for chunk in self.batches(devs):
             payload = [{
                 'serial_number': d.serial_number,
                 'askue_type_id': d.askue_id or '',

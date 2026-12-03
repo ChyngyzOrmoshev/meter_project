@@ -112,7 +112,10 @@ class OneCService:
         if not db_name:
             result = {}
             for m in meters_list:
-                sub = Subscriber.objects.filter(device__serial_number=m['serial_number']).first()
+                subs = Subscriber.objects.filter(device__serial_number=m['serial_number'])
+                if m.get('askue_type_id'):
+                    subs = subs.filter(device__askue_id=str(m['askue_type_id']))
+                sub = subs.first()
                 result[m['serial_number']] = float(sub.debt) if sub else unknown
             return result
 

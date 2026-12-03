@@ -9,6 +9,7 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.template.loader import render_to_string
 
+from .lookup import finder_for_lines
 from .models import Device, Region, Substation, Feeder, TransformerSubstation
 from .views import is_allowed_user
 
@@ -365,14 +366,15 @@ def bulk_assign_tp(request):
         serials = [s.strip() for s in serials_text.split('\n') if s.strip()]
         updated = 0
         not_found = []
+        finder = finder_for_lines(serials)
         for sn in serials:
-            device = Device.objects.filter(serial_number=sn).first()
+            device, error = finder.resolve_listed(sn)
             if device:
                 device.tp_id = tp_id
                 device.save()
                 updated += 1
             else:
-                not_found.append(sn)
+                not_found.append(sn if error == 'Счетчик не найден в базе' else f'{sn}: {error}')
         if updated:
             messages.success(request, f'Обновлено устройств: {updated}')
         if not_found:

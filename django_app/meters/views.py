@@ -121,27 +121,6 @@ def compare_models(model_1c, model_db):
         return 'partial'
     return 'none'
 
-def find_device(serial_number, model=None):
-    """
-    Поиск устройства по серийному номеру.
-    Сначала точное совпадение, затем по суффиксу (последние символы).
-    Возвращает объект Device или None.
-    """
-    if not serial_number:
-        return None
-    sn = str(serial_number).strip()
-    qs = Device.objects.filter(serial_number=sn)
-    if model:
-        qs = qs.filter(model=model)
-    if qs.exists():
-        return qs.first()
-    candidates = Device.objects.filter(serial_number__endswith=sn)
-    if model:
-        candidates = candidates.filter(model=model)
-    if candidates.count() == 1:
-        return candidates.first()
-    return None
-
 # ===== АВТОРИЗАЦИЯ =====
 def login_view(request):
     if request.method == 'POST':

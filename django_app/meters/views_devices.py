@@ -19,6 +19,7 @@ from .models import (
     Device, DeviceGroup, MeterModel, Reading, Region, Substation, Feeder,
     TransformerSubstation,
 )
+from .lookup import finder_for_lines, system_name
 from .registration import register_devices_for_robot, ROBOT_CONFIGS
 from .views import is_allowed_user, get_producer_display, producer_model_ids, producer_options, apply_producer_filter
 from .report_helpers import window_page_range
@@ -261,8 +262,8 @@ def device_remove_from_groups(request, device_id):
 
 @login_required
 @user_passes_test(is_allowed_user)
-def edit_device(request, serial_number):
-    device = get_object_or_404(Device, serial_number=serial_number)
+def edit_device(request, device_id):
+    device = get_object_or_404(Device, id=device_id)
     if request.method == 'POST':
         new_serial = request.POST.get('serial_number', '').strip()
         if not new_serial:
@@ -282,8 +283,9 @@ def edit_device(request, serial_number):
 
 @login_required
 @user_passes_test(is_allowed_user)
-def delete_device(request, serial_number):
-    device = get_object_or_404(Device, serial_number=serial_number)
+def delete_device(request, device_id):
+    device = get_object_or_404(Device, id=device_id)
+    serial_number = device.serial_number
     if request.method == 'POST':
         device.delete()
         messages.success(request, f'Устройство {serial_number} удалено.')
@@ -468,14 +470,15 @@ def bulk_update_status_page(request):
         serials = [s.strip() for s in serials_text.split('\n') if s.strip()]
         updated = 0
         not_found = []
+        finder = finder_for_lines(serials)
         for sn in serials:
-            device = Device.objects.filter(serial_number=sn).first()
+            device, error = finder.resolve_listed(sn)
             if device:
                 device.status = new_status
                 device.save()
                 updated += 1
             else:
-                not_found.append(sn)
+                not_found.append(sn if error == 'Счетчик не найден в базе' else f'{sn}: {error}')
         if updated:
             messages.success(request, f'Обновлено устройств: {updated}')
         if not_found:
@@ -709,13 +712,14 @@ def bulk_update_region_page(request):
 
         updated = 0
         not_found = []
+        finder = finder_for_lines(serials)
         for sn in serials:
-            device = Device.objects.filter(serial_number=sn).first()
+            device, error = finder.resolve_listed(sn)
             if device:
                 Device.objects.filter(id=device.id).update(**update_fields)
                 updated += 1
             else:
-                not_found.append(sn)
+                not_found.append(sn if error == 'Счетчик не найден в базе' else f'{sn}: {error}')
 
         if updated:
             messages.success(request, f'Обновлено устройств: {updated}')
@@ -937,14 +941,15 @@ def bulk_update_category_page(request):
         serials = [s.strip() for s in serials_text.split('\n') if s.strip()]
         updated = 0
         not_found = []
+        finder = finder_for_lines(serials)
         for sn in serials:
-            device = Device.objects.filter(serial_number=sn).first()
+            device, error = finder.resolve_listed(sn)
             if device:
                 device.category = new_category
                 device.save()
                 updated += 1
             else:
-                not_found.append(sn)
+                not_found.append(sn if error == 'Счетчик не найден в базе' else f'{sn}: {error}')
         if updated:
             messages.success(request, f'Обновлено устройств: {updated}')
         if not_found:
@@ -965,5 +970,5 @@ def search_devices(request):
         serial_number__icontains=term,
         status='active'
     ).order_by('serial_number')[:20]
-    data = [{'id': d.id, 'text': d.serial_number} for d in devices]
+    data = [{'id': d.id, 'text': f'{d.serial_number} ({system_name(d)})'} for d in devices]
     return JsonResponse(data, safe=False)

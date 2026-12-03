@@ -41,10 +41,12 @@
                             <button class="btn btn-pastel-primary" id="search-btn">Найти</button>
                         </div>
                         <div id="search-error" class="text-danger small"></div>
+                        <div id="device-choices" class="list-group d-none"></div>
 
                         <!-- Блок с данными прибора (скрыт до поиска) -->
                         <div id="device-info-block" class="mt-3 d-none">
                             <p><strong>Заводской номер:</strong> <span id="info-serial"></span></p>
+                            <p><strong>Производитель:</strong> <span id="info-system"></span></p>
                             <p><strong>Тип ПУ:</strong> <span id="info-model"></span></p>
                             <p><strong>Статус ПУ:</strong>
                                 <span class="badge-pastel" id="info-status"></span>
@@ -96,7 +98,7 @@
                                     <i class="far fa-lightbulb me-1"></i> Отключить
                                 </button>
                                 <button id="btn-refresh" class="btn btn-pastel-primary px-3"
-                                    onclick="document.getElementById('search-btn').click()">
+                                    onclick="refreshStatus()">
                                     <i class="fas fa-sync-alt"></i> Обновить
                                 </button>
                             </div>
@@ -363,20 +365,54 @@
 
         // --- ЛОГИКА РУЧНОГО УПРАВЛЕНИЯ ---
         let currentSerial = '';
+        let currentDeviceId = null;
+        let currentSystem = '';
+        const choicesBox = document.getElementById('device-choices');
+
         document.getElementById('search-btn').addEventListener('click', function () {
             const serial = document.getElementById('search-serial').value.trim();
             if (!serial) return;
+            loadStatus({ serial: serial });
+        });
 
+        // Обновление уже выбранного прибора: по id, без повторного выбора из списка
+        function refreshStatus() {
+            if (currentDeviceId) loadStatus({ device_id: currentDeviceId });
+        }
+
+        function renderChoices(choices) {
+            choicesBox.innerHTML = '';
+            const title = document.createElement('div');
+            title.className = 'list-group-item list-group-item-warning';
+            title.textContent = 'Выберите нужный прибор';
+            choicesBox.appendChild(title);
+            choices.forEach(c => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'list-group-item list-group-item-action';
+                const name = document.createElement('strong');
+                name.textContent = `${c.serial} · ${c.system}`;
+                const details = document.createElement('small');
+                details.className = 'text-muted d-block';
+                details.textContent = `${c.model} · ${c.region} · ${c.status}`;
+                item.append(name, details);
+                item.addEventListener('click', () => loadStatus({ device_id: c.id }));
+                choicesBox.appendChild(item);
+            });
+            choicesBox.classList.remove('d-none');
+        }
+
+        function loadStatus(params) {
             // Очистка и показ загрузки
+            currentDeviceId = null;
+            choicesBox.classList.add('d-none');
             document.getElementById('search-error').textContent = '';
             document.getElementById('device-info-block').classList.add('d-none');
             document.getElementById('control-card').classList.remove('d-none');
             document.getElementById('status-result').classList.add('d-none');
             document.getElementById('status-loading').classList.remove('d-none');
 
-            currentSerial = serial;
-
-            fetch(`/relay-control/api/status/?serial=${serial}`)
+            fetch(`/relay-control/api/status/?${new URLSearchParams(params)}`)
                 .then(res => res.json())
                 .then(data => {
                     document.getElementById('status-loading').classList.add('d-none');
@@ -387,11 +423,21 @@
                         return;
                     }
 
+                    if (data.choices) {
+                        document.getElementById('control-card').classList.add('d-none');
+                        renderChoices(data.choices);
+                        return;
+                    }
+
                     // --- 1. ЗАПОЛНЯЕМ КАРТОЧКУ ПРИБОРА ---
                     if (data.device) {
                         const d = data.device;
                         document.getElementById('device-info-block').classList.remove('d-none');
+                        currentDeviceId = d.id;
+                        currentSerial = d.serial;
+                        currentSystem = d.system;
                         document.getElementById('info-serial').textContent = d.serial;
+                        document.getElementById('info-system').textContent = d.system;
                         document.getElementById('info-model').textContent = d.model;
 
                         // Бейдж статуса
@@ -449,7 +495,7 @@
                     document.getElementById('search-error').textContent = 'Ошибка сети или сервера';
                     console.error(err);
                 });
-        });
+        }
 
         function showStatus(status, provider, message) {
             document.getElementById('status-result').classList.remove('d-none');
@@ -515,7 +561,7 @@
         function openConfirmModal(action) {
             pendingAction = action;
             const actionName = action === 'on' ? '<span class="text-success">ВКЛЮЧИТЬ</span>' : '<span class="text-danger">ОТКЛЮЧИТЬ</span>';
-            document.getElementById('confirm-relay-text').innerHTML = `Вы уверены, что хотите <b>${actionName}</b> реле для счетчика <b>${currentSerial}</b>?`;
+            document.getElementById('confirm-relay-text').innerHTML = `Вы уверены, что хотите <b>${actionName}</b> реле для счетчика <b>${currentSerial}</b> (${currentSystem})?`;
             if (action === 'off') {
                 document.getElementById('confirm-relay-text').innerHTML += '<br><br><small class="text-muted">Перед отключением долг проверяется в 1С: если долг оплачен, задача будет отменена. Если 1С для района не подключена или не знает этот счётчик, отключение будет выполнено по вашей команде.</small>';
             }
@@ -540,7 +586,7 @@
             fetch('/relay-control/api/action/', {
                 method: 'POST',
                 headers: { 'X-CSRFToken': csrftoken, 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ 'serial': currentSerial, 'action': action })
+                body: new URLSearchParams({ 'device_id': currentDeviceId, 'action': action })
             }).then(res => res.json()).then(data => {
                 if (data.error) {
                     alert('Ошибка: ' + data.error);
@@ -551,10 +597,10 @@
                     if (data.status === 'pending') {
                         document.getElementById('action-loading').innerHTML = '<div class="spinner-border spinner-border-sm text-warning" role="status"></div> <span class="ms-2 fw-bold text-warning">Команда в очереди. Ждем выполнения...</span>';
                         // Через 15 секунд обновим страницу, чтобы подтянуть новый статус
-                        setTimeout(() => { document.getElementById('search-btn').click(); }, 15000);
+                        setTimeout(refreshStatus, 15000);
                     } else {
                         // Если успех, сразу обновляем
-                        setTimeout(() => { document.getElementById('search-btn').click(); }, 1000);
+                        setTimeout(refreshStatus, 1000);
                     }
                 }
             }).catch(err => {

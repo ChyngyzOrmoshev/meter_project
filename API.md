@@ -33,6 +33,7 @@ docker exec meters_django python manage.py api_token revoke <id>                
 - **Значения показаний** (`value`) — строки с 8 знаками после точки, чтобы не терять точность: `"100.50000000"`. В числа преобразуйте на своей стороне (`Decimal`).
 - **Направление** (`direction`): `aplus` — активная энергия, потребление (A+), `aminus` — отдача (A−).
 - **Серийный номер** — строка, точное совпадение (с ведущими нулями, если они есть в базе). Для нескольких приборов номера передаются через запятую, не больше 100 за запрос.
+- **Производитель** (`system`): разные производители выпускают счётчики с одинаковыми номерами. В ответах у прибора и показания есть поле `system` (`Hexing POP`, `Hexing KUK`, `Sanxing_new`, `Sanxing_old`, `Star`, `Kaifa`, `SunRise`, `RiseSun`, `Энергомера`, `Inhemeter`). Во всех запросах можно передать параметр `system`: название системы или производителя (`Hexing`, `Sanxing`).
 - **Постраничность:** `page` (с 1) и `page_size`. В ответе `has_next` показывает, есть ли следующая страница; общее число записей не считается (таблица показаний очень большая).
 - **Ошибки** возвращаются как `{"error": "текст"}` со статусом `400` (неверные параметры), `401`, `404`, `405`.
 
@@ -45,6 +46,7 @@ docker exec meters_django python manage.py api_token revoke <id>                
 | `serial` | один или несколько серийных номеров через запятую |
 | `region` | точное название района, например `ЖПЭС`, `03 Сузак` |
 | `status` | `active`, `repair`, `inactive`, `temporary_off` |
+| `system` | производитель или система, см. «Общие правила» |
 | `page`, `page_size` | по умолчанию 1 и 100, максимум `page_size` 1000 |
 
 Ответ:
@@ -54,6 +56,7 @@ docker exec meters_django python manage.py api_token revoke <id>                
   "items": [
     {
       "serial_number": "11848001",
+      "system": "Sanxing_old",
       "model": "P34S02",
       "status": "active",
       "category": "commercial",
@@ -77,7 +80,7 @@ docker exec meters_django python manage.py api_token revoke <id>                
 
 ### `GET /api/v1/devices/<серийный_номер>/`
 
-Один прибор в том же формате, без обёртки `items`. Если прибора нет — `404`.
+Один прибор в том же формате, без обёртки `items`. Если прибора нет — `404`. Если под этим номером несколько приборов и `system` не задан — `409` с телом `{"error": "...", "systems": ["Sanxing_new", "Hexing KUK"]}`.
 
 ## Показания
 
@@ -91,6 +94,7 @@ docker exec meters_django python manage.py api_token revoke <id>                
 | `date_from` | начало периода: `YYYY-MM-DD` или `YYYY-MM-DD HH:MM:SS`. По умолчанию сутки до `date_to` |
 | `date_to` | конец периода. Если указана только дата, включается весь этот день до 23:59:59. По умолчанию текущий момент |
 | `direction` | `aplus` или `aminus`; без параметра приходят оба |
+| `system` | производитель или система |
 | `page`, `page_size` | по умолчанию 1 и 500, максимум `page_size` 5000 |
 
 Ограничения: период не больше 92 дней, `date_from` не позже `date_to`.
@@ -109,6 +113,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "items": [
     {
       "serial_number": "11848001",
+      "system": "Sanxing_old",
       "timestamp": "2026-11-20T12:00:00",
       "direction": "aplus",
       "value": "100.50000000",
@@ -120,11 +125,14 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "has_next": false,
   "date_from": "2026-11-20 00:00:00",
   "date_to": "2026-11-20 23:59:59",
-  "not_found": []
+  "not_found": [],
+  "ambiguous": []
 }
 ```
 
 `not_found` — переданные номера, которых нет в базе. Это не ошибка: по найденным приборам данные приходят.
+
+`ambiguous` — номера, под которыми несколько приборов: по ним данные не приходят, повторите запрос с параметром `system`.
 
 `notes` — источник записи (какой робот или ручной ввод её создал), может быть `null`.
 
@@ -135,13 +143,15 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | Параметр | Описание |
 |---|---|
 | `serial` | обязательный; номера через запятую (до 100) |
+| `system` | производитель или система |
 
 ```json
 {
   "items": [
-    {"serial_number": "11848001", "timestamp": "2026-11-23T15:30:00", "direction": "aplus", "value": "4812.30000000", "notes": null}
+    {"serial_number": "11848001", "system": "Sanxing_old", "timestamp": "2026-11-23T15:30:00", "direction": "aplus", "value": "4812.30000000", "notes": null}
   ],
-  "not_found": []
+  "not_found": [],
+  "ambiguous": []
 }
 ```
 

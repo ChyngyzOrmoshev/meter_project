@@ -19,6 +19,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_POST
 
 from .models import Device, Reading, Region, RelayTask, RelayCommandHistory, CompareResult
+from .lookup import MAX_CHOICES, Finder, describe, finder_for_lines, split_line, producer_systems, system_name, single
 from .matching import MIN_TAIL, SerialIndex, norm_serial
 from .models import SerialConflict
 from .relay_queue import supersede_tasks, inflight_tasks, last_off_snapshot, READY_NOTE, is_ct_meter, CT_METER_TEXT
@@ -30,41 +31,46 @@ def can_manage_relay(user):
     return user.is_staff or user.groups.filter(name__in=['operator', 'Инженер АСКУЭ']).exists()
 
 
-# Минимальная длина «хвоста» серийника для неточного поиска и серверный
-# минимум времени до запланированного отключения (фронт требует 1 час,
+# Серверный минимум времени до запланированного отключения (фронт требует 1 час,
 # здесь запас на разницу часовых поясов браузера и сервера).
-RELAY_MIN_SERIAL_SUFFIX = 5
 RELAY_MIN_LEAD_MINUTES = 30
 
 # Результат массовой загрузки по списку номеров (читает relay_bulk_status)
 BULK_RESULT_PATH = '/app/exports/bulk_relay_result.json'
 
 
-def find_relay_device(serial):
+def find_relay_device(serial, finder=None, producer=''):
     """
-    Единый поиск счётчика для управления реле: (device, error).
-    Сначала точное совпадение; иначе — только однозначное совпадение по
-    окончанию номера (без ведущих нулей, не короче RELAY_MIN_SERIAL_SUFFIX).
-    Пустой или неоднозначный номер счётчик не выбирает.
+    Поиск счётчика для управления реле: (device, error). Если номеру подходит несколько
+    приборов, не выбирается никто (правила в lookup.py).
     """
     serial = (serial or '').strip()
     if not serial:
         return None, 'Не указан серийный номер'
+    return (finder or Finder()).resolve(serial, producer)
 
-    device = Device.objects.filter(serial_number=serial).first()
+
+def requested_relay_device(params):
+    """
+    Счётчик из запроса экрана реле: (device, error, choices). Экран передаёт id выбранного
+    прибора; по одному номеру при нескольких подходящих возвращается список для выбора.
+    """
+    device_id = str(params.get('device_id') or '').strip()
+    if device_id:
+        device = Device.objects.filter(id=device_id).first() if device_id.isdigit() else None
+        return device, None if device else 'Счетчик не найден в базе', []
+    serial = (params.get('serial') or '').strip()
+    if not serial:
+        return None, 'Не указан серийный номер', []
+    found = Finder().candidates(serial)
+    device = single(serial, found)
     if device:
-        return device, None
-
-    suffix = serial.lstrip('0')
-    if len(suffix) < RELAY_MIN_SERIAL_SUFFIX:
-        return None, 'Счетчик не найден в базе'
-
-    candidates = list(Device.objects.filter(serial_number__endswith=suffix)[:2])
-    if len(candidates) == 1:
-        return candidates[0], None
-    if len(candidates) > 1:
-        return None, 'Номер неоднозначен: найдено несколько счётчиков, укажите полный серийный номер'
-    return None, 'Счетчик не найден в базе'
+        return device, None, []
+    if not found:
+        return None, 'Счетчик не найден в базе', []
+    if len(found) > MAX_CHOICES:
+        return None, f'Подходит слишком много приборов ({len(found)}), введите номер полнее', []
+    return None, 'Выберите нужный прибор', [describe(d) for d in found]
 
 
 def relay_region_denied(user, device):
@@ -89,8 +95,12 @@ def find_debtor_device(serial_1c, askue_type_id):
     devices = Device.objects.select_related('model', 'region')
     if askue_type_id:
         devices = devices.filter(askue_id=str(askue_type_id).strip())
-    candidates = devices.filter(serial_number__endswith=norm[-MIN_TAIL:])
-    return SerialIndex(list(candidates)).find(serial_1c)
+    candidates = list(devices.filter(serial_number__endswith=norm[-MIN_TAIL:]))
+    index = SerialIndex(candidates)
+    # без системы одинаковые номера разных производителей не различить
+    if not askue_type_id and len(index.all_same(serial_1c)) > 1:
+        return None
+    return index.find(serial_1c)
 
 
 @login_required
@@ -508,7 +518,9 @@ from .hexing_service import HexingService
 @user_passes_test(can_manage_relay)
 def relay_api_status(request):
     # Тот же поиск, что и в relay_api_action: на экране и в команде один счётчик
-    device, error = find_relay_device(request.GET.get('serial', ''))
+    device, error, choices = requested_relay_device(request.GET)
+    if choices:
+        return JsonResponse({'choices': choices, 'message': error})
     if not device:
         return JsonResponse({'error': error}, status=404)
     if relay_region_denied(request.user, device):
@@ -533,6 +545,8 @@ def relay_api_status(request):
     } for h in history_qs]
 
     device_info = {
+        'id': device.id,
+        'system': system_name(device),
         'serial': device.serial_number,
         'model': device.model.model_name if device.model else '—',
         'status_display': device.get_status_display(),
@@ -638,7 +652,9 @@ def relay_api_action(request):
     if action not in ['on', 'off']:
         return JsonResponse({'error': 'Неверное действие'}, status=400)
 
-    device, error = find_relay_device(request.POST.get('serial', ''))
+    device, error, choices = requested_relay_device(request.POST)
+    if choices:
+        return JsonResponse({'error': error, 'choices': choices}, status=409)
     if not device:
         return JsonResponse({'error': error}, status=404)
     if relay_region_denied(request.user, device):
@@ -709,10 +725,15 @@ def relay_bulk_start(request):
     opposite_action = 'on' if action == 'off' else 'off'
 
     results = {'status': 'running', 'total': len(serials), 'processed': 0, 'success': 0, 'errors': []}
+    finder = finder_for_lines(serials)
 
     for serial in serials:
         results['processed'] += 1
-        device, error = find_relay_device(serial)
+        number, producer = split_line(serial)
+        if producer and not producer_systems(producer):
+            results['errors'].append(f'{serial}: неизвестный производитель')
+            continue
+        device, error = find_relay_device(number, finder, producer)
         if not device:
             results['errors'].append(f'{serial}: {error}')
             continue

@@ -231,11 +231,11 @@
                                 {% endif %}
                             </td>
                             <td>
-                                <a href="{% url 'edit_device' device.serial_number %}"
+                                <a href="{% url 'edit_device' device.id %}"
                                     class="btn btn-pastel-outline btn-sm" title="Редактировать номер">
                                     <i class="fas fa-edit"></i>
                                 </a>
-                                <a href="{% url 'delete_device' device.serial_number %}"
+                                <a href="{% url 'delete_device' device.id %}"
                                     class="btn btn-pastel-outline btn-sm text-danger" title="Удалить">
                                     <i class="fas fa-trash-alt"></i>
                                 </a>

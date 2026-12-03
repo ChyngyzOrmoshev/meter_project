@@ -19,7 +19,10 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from .models import Device, DeviceGroup, MeterConnection, MeterModel, Reading, ReadingFetchTask, Region
-from .views import is_allowed_user, find_device, get_producer_display, producer_model_ids, producer_options, apply_producer_filter
+from urllib.parse import urlencode
+
+from .lookup import MAX_CHOICES, Finder, describe, producer_systems, row_producer, system_name, single
+from .views import is_allowed_user, get_producer_display, producer_model_ids, producer_options, apply_producer_filter
 from .report_helpers import annotate_reading_flags, filter_by_period, page_devices, window_page_range
 from .dashboard_stats import normalize_period
 
@@ -43,23 +46,18 @@ def readings(request):
     start_30d = (today - timedelta(days=30)).strftime('%Y-%m-%d')
     end_today = today.strftime('%Y-%m-%d')
 
+    choices = []
+    search_error = None
     if serial:
-        # 1. Точное совпадение
-        device = Device.objects.filter(serial_number=serial).first()
-        
-        # 2. Если не нашли — ищем по окончанию (спасет, если ввели без ведущего нуля)
-        if not device:
-            candidates = Device.objects.filter(serial_number__endswith=serial).order_by('-id')
-            if candidates.exists():
-                device = candidates.first()
-                
-        # 3. Если всё еще нет — пробуем обрезать ведущие нули с введенного номера
-        if not device:
-            clean_serial = serial.lstrip('0')
-            if clean_serial and clean_serial != serial:
-                candidates = Device.objects.filter(serial_number__endswith=clean_serial).order_by('-id')
-                if candidates.exists():
-                    device = candidates.first()
+        found = Finder().candidates(serial)
+        chosen = request.GET.get('device', '')
+        device = next((d for d in found if str(d.id) == chosen), None)
+        if device is None:
+            device = single(serial, found)
+        if device is None and len(found) > MAX_CHOICES:
+            search_error = f'Подходит слишком много приборов ({len(found)}), введите номер полнее'
+        elif device is None:
+            choices = [describe(d) for d in found]
 
         if device:
             qs = Reading.objects.filter(device=device)
@@ -112,6 +110,10 @@ def readings(request):
         'device': device,
         'readings': readings_list,
         'serial': serial,
+        'choices': choices,
+        'search_error': search_error,
+        'device_system': system_name(device) if device else '',
+        'period_params': urlencode({k: v for k, v in (('start_date', start_date_str), ('end_date', end_date_str)) if v}),
         'is_online': is_online,
         'last_reading_date': last_reading_date,
         'start_date': start_date_str,
@@ -168,14 +170,23 @@ def run_import_background(session_key):
         skipped_empty = []
         updated = 0
 
+        finder = Finder([str(row.get(col_serial) or '').strip() for row in import_data])
         with transaction.atomic():
             for row in import_data:
                 sn = str(row.get(col_serial) or '').strip()
                 if not sn:
                     continue
-                device = find_device(sn)
-                if not device:
+                producer = row_producer(row)
+                if producer and not producer_systems(producer):
+                    errors.append(f"{sn}: неизвестный производитель «{producer}»")
+                    continue
+                found = finder.candidates(sn, producer)
+                if not found:
                     skipped.append(sn)
+                    continue
+                device = single(sn, found, producer)
+                if not device:
+                    errors.append(f"{sn}: {finder.resolve(sn, producer)[1]}")
                     continue
 
                 # Направление: из колонки файла (A-/aminus => aminus), иначе по умолчанию
@@ -300,6 +311,7 @@ def bulk_readings(request):
         added = 0
         errors = []
         not_found = []
+        finder = Finder([line.split()[0] for line in lines if line.split()])
         for line in lines:
             parts = line.strip().split()
             if len(parts) < 2:
@@ -307,9 +319,17 @@ def bulk_readings(request):
                 continue
             sn = parts[0]
             val = parts[1]
-            device = find_device(sn)
-            if not device:
+            # третьим словом можно указать производителя; прочий текст после значения не важен
+            producer = ' '.join(parts[2:])
+            if not producer_systems(producer):
+                producer = ''
+            found = finder.candidates(sn, producer)
+            if not found:
                 not_found.append(sn)
+                continue
+            device = single(sn, found, producer)
+            if not device:
+                errors.append(f"{sn}: {finder.resolve(sn, producer)[1]}")
                 continue
             try:
                 Reading.objects.update_or_create(
@@ -674,6 +694,7 @@ def import_readings_excel(request):
         from datetime import datetime
 
         logger.info(f"Начинаем импорт {len(data)} строк из Excel")
+        finder = Finder([str(row.get(col_serial) or '').strip() for row in data])
 
         for idx, row in enumerate(data):
             sn = str(row.get(col_serial) or '').strip()
@@ -681,9 +702,17 @@ def import_readings_excel(request):
                 errors.append(f"Строка {idx+1}: пустой серийный номер")
                 continue
 
-            device = find_device(sn)
-            if not device:
+            producer = row_producer(row)
+            if producer and not producer_systems(producer):
+                errors.append(f"Строка {idx+1} ({sn}): неизвестный производитель «{producer}»")
+                continue
+            found = finder.candidates(sn, producer)
+            if not found:
                 skipped.append(f"{sn} (строка {idx+1})")
+                continue
+            device = single(sn, found, producer)
+            if not device:
+                errors.append(f"Строка {idx+1} ({sn}): {finder.resolve(sn, producer)[1]}")
                 continue
 
             raw_date = row.get(col_timestamp)
@@ -1044,14 +1073,23 @@ def readings_with_report(request):
 @require_POST
 @login_required
 def fetch_device_readings(request):
-    serial_number = request.POST.get('serial_number')
-    if not serial_number:
+    device_id = request.POST.get('device_id', '').strip()
+    serial_number = request.POST.get('serial_number', '').strip()
+    if device_id:
+        device = Device.objects.filter(id=device_id).first() if device_id.isdigit() else None
+        if not device:
+            return JsonResponse({'error': 'Устройство не найдено'}, status=404)
+    elif serial_number:
+        found = Finder().candidates(serial_number)
+        if not found:
+            return JsonResponse({'error': 'Устройство не найдено'}, status=404)
+        device = single(serial_number, found)
+        if not device:
+            return JsonResponse({'error': 'Выберите нужный прибор',
+                                 'choices': [describe(d) for d in found[:MAX_CHOICES]]}, status=409)
+    else:
         return JsonResponse({'error': 'Не указан заводской номер'}, status=400)
-
-    try:
-        device = Device.objects.get(serial_number=serial_number)
-    except Device.DoesNotExist:
-        return JsonResponse({'error': 'Устройство не найдено'}, status=404)
+    serial_number = device.serial_number
 
     # Проверяем, есть ли уже запущенная задача для этого устройства
     existing_task = ReadingFetchTask.objects.filter(
