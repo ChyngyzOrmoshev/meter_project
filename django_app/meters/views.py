@@ -59,6 +59,41 @@ def producer_model_ids(name):
     pairs = MeterModel.objects.values_list('id', 'device_type_str', 'device_type_id')
     return [mid for mid, code, type_id in pairs if get_producer_display(code or "", type_id or "") == name]
 
+def producer_options(selected=''):
+    """
+    Варианты выпадающего фильтра «Производитель»: список (название, значение, выбрано).
+    Sanxing разделён по типу ПУ: «Sanxing_new» (значение `SX:18`) и «Sanxing_old» (`SX:22`),
+    остальные производители - по коду (`EM`, `UK`, ...). Применяется через `apply_producer_filter`.
+    """
+    pairs = MeterModel.objects.exclude(device_type_str__isnull=True).exclude(device_type_str='') \
+        .values_list('device_type_str', 'device_type_id').distinct().order_by('device_type_str', 'device_type_id')
+    options = {}
+    for code, type_id in pairs:
+        if code == 'SX':
+            value = f'SX:{type_id or ""}'
+            display = get_producer_display('SX', type_id or '')
+        else:
+            value = code
+            display = get_producer_display(code, '')
+            if display == 'Неизвестно':
+                display = code
+        options.setdefault(value, display)
+    return [(display, value, value == selected) for value, display in options.items()]
+
+def apply_producer_filter(qs, value, prefix='model__'):
+    """
+    Фильтр по значению из `producer_options`: `SX:18` - Sanxing_new, `SX:22` - Sanxing_old,
+    `SX` (старые ссылки) - оба; остальные - по коду производителя.
+    `prefix` - путь от запроса до MeterModel ('model__' для Device).
+    """
+    if not value:
+        return qs
+    code, sep, type_id = value.partition(':')
+    qs = qs.filter(**{f'{prefix}device_type_str': code})
+    if sep:
+        qs = qs.filter(**{f'{prefix}device_type_id': type_id})
+    return qs
+
 def normalize_model_name(model):
     """Приводит название модели к каноническому виду для сравнения."""
     if not model:
@@ -314,7 +349,7 @@ def device_types_report(request):
     elif category_filter:
         devices_qs = devices_qs.filter(category=category_filter)
     if producer_filter:
-        devices_qs = devices_qs.filter(model__device_type_str=producer_filter)
+        devices_qs = apply_producer_filter(devices_qs, producer_filter)
     if model_filter:
         devices_qs = devices_qs.filter(model_id=model_filter)
 
@@ -435,13 +470,7 @@ def device_types_report(request):
         return response
 
     # --- Списки для фильтров ---
-    codes = MeterModel.objects.values_list('device_type_str', flat=True).distinct().order_by('device_type_str')
-    producers_with_selected = []
-    for code in codes:
-        display = get_producer_display(code, '')
-        if display == 'Неизвестно' and code:
-            display = code
-        producers_with_selected.append((display, code, code == producer_filter))
+    producers_with_selected = producer_options(producer_filter)
 
     models_with_selected = [
         (m, str(m.id) == model_filter)

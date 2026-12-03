@@ -20,7 +20,7 @@ from .models import (
     TransformerSubstation,
 )
 from .registration import register_devices_for_robot, ROBOT_CONFIGS
-from .views import is_allowed_user, get_producer_display, producer_model_ids
+from .views import is_allowed_user, get_producer_display, producer_model_ids, producer_options, apply_producer_filter
 from .report_helpers import window_page_range
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ def devices(request):
         qs = qs.filter(Q(serial_number__icontains=search) | Q(model__model_name__icontains=search))
     producer_name = request.GET.get('producer_name', '')
     if producer_filter:
-        qs = qs.filter(model__device_type_str=producer_filter)
+        qs = apply_producer_filter(qs, producer_filter)
     if producer_name:
         qs = qs.filter(model_id__in=producer_model_ids(producer_name))
     if model_filter:
@@ -95,14 +95,7 @@ def devices(request):
     page_range = window_page_range(page, total_pages)
 
     # Получаем списки для выпадающих фильтров
-    codes = MeterModel.objects.values_list('device_type_str', flat=True).distinct().order_by('device_type_str')
-    producers_with_selected = []
-    for code in codes:
-        display = get_producer_display(code, '')
-        if display == "Неизвестно" and code:
-            display = code
-        selected = (code == producer_filter)
-        producers_with_selected.append((display, code, selected))
+    producers_with_selected = producer_options(producer_filter)
 
     models_list = MeterModel.objects.all().order_by('model_name')
     models_with_selected = [(m, str(m.id) == model_filter) for m in models_list]
@@ -767,7 +760,7 @@ def export_devices_csv(request):
     if search:
         qs = qs.filter(Q(serial_number__icontains=search) | Q(model__model_name__icontains=search))
     if producer_filter:
-        qs = qs.filter(model__device_type_str=producer_filter)
+        qs = apply_producer_filter(qs, producer_filter)
     if model_filter:
         qs = qs.filter(model__id=model_filter)
     if status_filter:
@@ -859,7 +852,7 @@ def export_devices_xlsx(request):
     if search:
         qs = qs.filter(Q(serial_number__icontains=search) | Q(model__model_name__icontains=search))
     if producer_filter:
-        qs = qs.filter(model__device_type_str=producer_filter)
+        qs = apply_producer_filter(qs, producer_filter)
     if model_filter:
         qs = qs.filter(model__id=model_filter)
     if status_filter:

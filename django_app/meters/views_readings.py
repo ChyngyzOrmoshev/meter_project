@@ -19,7 +19,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from .models import Device, DeviceGroup, MeterConnection, MeterModel, Reading, ReadingFetchTask, Region
-from .views import is_allowed_user, find_device, get_producer_display, producer_model_ids
+from .views import is_allowed_user, find_device, get_producer_display, producer_model_ids, producer_options, apply_producer_filter
 from .report_helpers import annotate_reading_flags, filter_by_period, page_devices, window_page_range
 from .dashboard_stats import normalize_period
 
@@ -459,7 +459,7 @@ def missing_readings_report(request):
         devices_qs = devices_qs.filter(model__id=model_filter)
     producer_name = request.GET.get('producer_name', '')
     if producer_filter:
-        devices_qs = devices_qs.filter(model__device_type_str=producer_filter)
+        devices_qs = apply_producer_filter(devices_qs, producer_filter)
     if producer_name:
         devices_qs = devices_qs.filter(model_id__in=producer_model_ids(producer_name))
     if region_filter:
@@ -570,14 +570,7 @@ def missing_readings_report(request):
         ('30d', '30 дней', period == '30d'),
     ]
 
-    codes = MeterModel.objects.values_list('device_type_str', flat=True).distinct().order_by('device_type_str')
-    producers_with_selected = []
-    for code in codes:
-        display = get_producer_display(code, '')
-        if display == "Неизвестно" and code:
-            display = code
-        selected = (code == producer_filter)
-        producers_with_selected.append((display, code, selected))
+    producers_with_selected = producer_options(producer_filter)
 
     models_list = MeterModel.objects.all().order_by('model_name')
     models_with_selected = [(m, str(m.id) == model_filter) for m in models_list]
@@ -871,7 +864,7 @@ def readings_with_report(request):
         devices_qs = devices_qs.filter(model__id=model_filter)
     producer_name = request.GET.get('producer_name', '')
     if producer_filter:
-        devices_qs = devices_qs.filter(model__device_type_str=producer_filter)
+        devices_qs = apply_producer_filter(devices_qs, producer_filter)
     if producer_name:
         devices_qs = devices_qs.filter(model_id__in=producer_model_ids(producer_name))
     if region_filter:
@@ -997,14 +990,7 @@ def readings_with_report(request):
         ('30d', '30 дней', period == '30d'),
     ]
 
-    codes = MeterModel.objects.values_list('device_type_str', flat=True).distinct().order_by('device_type_str')
-    producers_with_selected = []
-    for code in codes:
-        display = get_producer_display(code, '')
-        if display == "Неизвестно" and code:
-            display = code
-        selected = (code == producer_filter)
-        producers_with_selected.append((display, code, selected))
+    producers_with_selected = producer_options(producer_filter)
 
     models_list = MeterModel.objects.all().order_by('model_name')
     models_with_selected = [(m, str(m.id) == model_filter) for m in models_list]
