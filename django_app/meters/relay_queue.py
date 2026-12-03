@@ -3,7 +3,7 @@ from datetime import timedelta
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import RelayTask
+from .models import RelayTask, SerialConflict
 
 # Если по счётчику уже выполняется задача, новую откладываем минимум на этот срок
 BUSY_DELAY_MIN = 2
@@ -77,6 +77,20 @@ READY_EXPIRE_HOURS = 6
 # Счётчики 5А (через трансформатор тока) физически не отключаются
 CT_METER_TEXT = 'счётчик 5А (через трансформатор тока): физически отключить нельзя'
 CT_MAX_CURRENT_A = 10  # максимальный ток в скобках не выше этого — счётчик трансформаторного включения
+
+
+# Заводской номер спорный (есть другой счётчик с теми же последними 8 цифрами): долг может быть чужим
+CONFLICT_TEXT = 'спорный заводской номер, отключение запрещено'
+
+
+def conflict_message(reason):
+    return f'{CONFLICT_TEXT} (одинаковые последние 8 цифр: {reason})'
+
+
+def serial_conflict_message(device):
+    """Текст запрета отключения для спорного прибора или None."""
+    reason = SerialConflict.objects.filter(device_id=device.pk).values_list('reason', flat=True).first()
+    return None if reason is None else conflict_message(reason)
 
 
 def is_ct_meter(device):

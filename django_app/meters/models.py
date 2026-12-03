@@ -502,3 +502,17 @@ class ApiToken(models.Model):
 
     def __str__(self):
         return f'{self.name} ({self.prefix}…)'
+
+
+class SerialConflict(models.Model):
+    """Прибор со спорным заводским номером: отключение запрещено (см. serial_conflicts.py)."""
+    device = models.OneToOneField(Device, on_delete=models.CASCADE, primary_key=True,
+                                  related_name='serial_conflict', verbose_name='Прибор')
+    reason = models.CharField(max_length=500, verbose_name='С чем совпадают номера')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'serial_conflicts'
+
+    def __str__(self):
+        return f'{self.device_id}: {self.reason}'

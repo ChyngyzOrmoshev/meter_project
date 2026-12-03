@@ -128,6 +128,17 @@ def start():
         misfire_grace_time=1800,
     )
 
+    # Спорные заводские номера (запрет отключения): после изменений в базе и новой выгрузки 1С
+    sched.add_job(
+        run_command,
+        CronTrigger(minute='40'),
+        args=['refresh_serial_conflicts'],
+        id='refresh_serial_conflicts',
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=1800,
+    )
+
     # Kaifa: профиль суточный (запись на 00:00), приборы докладывают в течение дня, поэтому раз в 2 часа
     sched.add_job(
         run_command,

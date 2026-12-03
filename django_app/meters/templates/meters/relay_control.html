@@ -83,6 +83,8 @@
                             <!-- Бейдж статуса -->
                             <h2 class="mb-4" id="relay-status-badge"></h2>
 
+                            <div class="alert alert-warning d-none text-start" id="off-blocked"></div>
+
                             <!-- Кнопки управления (в один ряд) -->
                             <div class="d-flex justify-content-center gap-2 flex-nowrap mb-4" id="action-buttons">
                                 <button id="btn-on" class="btn btn-pastel-outline px-3"
@@ -427,6 +429,13 @@
                     // --- 2. ПОКАЗЫВАЕМ СТАТУС РЕЛЕ ---
                     showStatus(data.status, data.provider, data.message);
 
+                    // Спорный заводской номер: отключение запрещено, включить можно
+                    const blocked = data.device && data.device.off_blocked;
+                    const blockedBox = document.getElementById('off-blocked');
+                    blockedBox.textContent = blocked ? blocked[0].toUpperCase() + blocked.slice(1) : '';
+                    blockedBox.classList.toggle('d-none', !blocked);
+                    if (blocked) document.getElementById('btn-off').classList.add('d-none');
+
                     // --- 3. ОТРИСОВКА ИСТОРИИ ---
                     if (data.device && data.device.history) {
                         renderHistory(data.device.history);
@@ -626,10 +635,10 @@
                         let html = '';
                         data.found.forEach(item => {
                             html += `<tr>
-                            <td><input type="checkbox" class="mass-checkbox" value="${item.id}" data-debt="${item.debt}" data-ct="${item.is_ct ? 1 : 0}" data-serial="${item.serial}" data-account="${encodeURIComponent(item.account || '')}" data-name="${encodeURIComponent(item.name || '')}" onchange="updateMassButtons()"></td>
+                            <td><input type="checkbox" class="mass-checkbox" value="${item.id}" data-debt="${item.debt}" data-ct="${item.is_ct ? 1 : 0}" data-conflict="${item.conflict ? 1 : 0}" data-serial="${item.serial}" data-account="${encodeURIComponent(item.account || '')}" data-name="${encodeURIComponent(item.name || '')}" onchange="updateMassButtons()"></td>
                             <td>${item.account}</td>
                             <td>${item.name || '—'}</td>
-                            <td>${item.serial}</td>
+                            <td>${item.serial}${item.conflict ? ` <span class="badge-pastel error" title="${item.conflict.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">Спорный номер</span>` : ''}</td>
                             <td>${item.model || '—'}</td>
                             <td>${item.amperage || '—'}${item.is_ct ? ' <span class="badge-pastel warning" title="Трансформаторное включение: физически не отключается">5А ТТ</span>' : ''}</td>
                             <td><span class="text-danger fw-bold">${item.debt.toFixed(2)}</span></td>
@@ -697,8 +706,13 @@
             const ctSerials = action === 'off'
                 ? Array.from(document.querySelectorAll('.mass-checkbox:checked[data-ct="1"]')).map(cb => cb.getAttribute('data-serial'))
                 : [];
-            if (ctSerials.length === selected.length) {
-                return alert('Выбраны только счётчики 5А (через трансформатор тока): физически отключить их нельзя, задачи не будут созданы. Проверьте выбор.');
+            // Спорные заводские номера: долг может быть чужим, отключение запрещено
+            const conflictSerials = action === 'off'
+                ? Array.from(document.querySelectorAll('.mass-checkbox:checked[data-conflict="1"]:not([data-ct="1"])')).map(cb => cb.getAttribute('data-serial'))
+                : [];
+            const blockedCount = ctSerials.length + conflictSerials.length;
+            if (blockedCount === selected.length) {
+                return alert('Выбраны только счётчики, которые отключать нельзя (5А через трансформатор тока или спорный заводской номер): задачи не будут созданы. Проверьте выбор.');
             }
 
             selectedMassIds = selected;
@@ -707,9 +721,13 @@
             const actionName = action === 'on' ? 'ВКЛЮЧЕНИЕ' : 'ОТКЛЮЧЕНИЕ';
 
             // Показываем модалку
-            let modalText = `Вы собираетесь поставить <b>${selected.length - ctSerials.length}</b> задач на <b>${actionName}</b>.<br>Время: <b>${dateVal}</b>`;
+            let modalText = `Вы собираетесь поставить <b>${selected.length - blockedCount}</b> задач на <b>${actionName}</b>.<br>Время: <b>${dateVal}</b>`;
             if (ctSerials.length > 0) {
                 modalText += `<br><br><span class="text-warning"><b>Проверьте выбор:</b> среди выбранных ${ctSerials.length} счётчиков 5А (через трансформатор тока). Физически они не отключаются, задачи на них не будут созданы:<br>${ctSerials.join(', ')}</span>`;
+            }
+
+            if (conflictSerials.length > 0) {
+                modalText += `<br><br><span class="text-danger"><b>Спорные заводские номера (${conflictSerials.length}):</b> отключение запрещено, задачи на них не будут созданы:<br>${conflictSerials.join(', ')}</span>`;
             }
 
             if (currentOrphans && currentOrphans.length > 0) {

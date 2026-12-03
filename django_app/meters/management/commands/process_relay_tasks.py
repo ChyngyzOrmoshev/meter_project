@@ -15,6 +15,7 @@ from meters.risesun_service import RiseSunService
 from meters.cenergo_service import CEnergoService
 from meters.sanxing_service import SanxingService
 from meters.relay_queue import READY_NOTE, READY_EXPIRE_HOURS, is_ct_meter, CT_METER_TEXT
+from meters.relay_queue import serial_conflict_message
 
 
 class Command(BaseCommand):
@@ -224,6 +225,15 @@ class Command(BaseCommand):
                 task.error_message = f'Отменено: {CT_METER_TEXT}.'
                 task.save(update_fields=['status', 'error_message'])
                 return {'id': task.id, 'status': 'cancelled'}
+
+            # Спорный заводской номер: долг может быть чужим (задачи до запрета и появившиеся совпадения)
+            if task.action == 'off' and not task.hexing_payload:
+                conflict = serial_conflict_message(task.device)
+                if conflict:
+                    task.status = 'cancelled'
+                    task.error_message = f'Отменено: {conflict}'
+                    task.save(update_fields=['status', 'error_message'])
+                    return {'id': task.id, 'status': 'cancelled'}
 
             if task.action == 'off' and not task.hexing_payload and self._cancel_if_debt_paid(task):
                 return {'id': task.id, 'status': 'cancelled'}

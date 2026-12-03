@@ -19,7 +19,9 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_POST
 
 from .models import Device, Reading, Region, RelayTask, RelayCommandHistory, CompareResult
+from .models import SerialConflict
 from .relay_queue import supersede_tasks, inflight_tasks, last_off_snapshot, READY_NOTE, is_ct_meter, CT_METER_TEXT
+from .relay_queue import conflict_message, serial_conflict_message
 from .views import REVERSE_REGION_MAPPING
 
 
@@ -126,7 +128,14 @@ def relay_mass_get_subscribers(request):
                     'name': d.get('full_name'),
                     'debt': float(d.get('debt'))
                 })
-        
+
+        # Спорные номера: долг может принадлежать другому счётчику, отключать нельзя
+        reasons = dict(SerialConflict.objects.filter(
+            device_id__in=[item['id'] for item in found_items]).values_list('device_id', 'reason'))
+        for item in found_items:
+            reason = reasons.get(item['id'])
+            item['conflict'] = None if reason is None else conflict_message(reason)
+
         return JsonResponse({
             'found': found_items, 
             'not_found': not_found_items, 
@@ -181,6 +190,7 @@ def relay_mass_create_tasks(request):
     skipped_region = 0
     skipped_duplicate = 0
     skipped_ct = []
+    skipped_conflict = []
     # 1. Создаем обычные задачи
     for dev_id in dict.fromkeys(device_ids):  # без повторов, порядок сохраняется
         try:
@@ -196,6 +206,9 @@ def relay_mass_create_tasks(request):
         # Счётчики 5А (через ТТ) физически не отключаются: задачу не создаём
         if action == 'off' and is_ct_meter(device):
             skipped_ct.append(device.serial_number)
+            continue
+        if action == 'off' and serial_conflict_message(device):
+            skipped_conflict.append(device.serial_number)
             continue
 
         # Такая же активная задача уже есть (например, двойной клик)
@@ -271,9 +284,13 @@ def relay_mass_create_tasks(request):
         message += f' Пропущено (чужой район): {skipped_region}.'
     if skipped_ct:
         message += f' Не поставлено (счётчики 5А, физически не отключаются): {len(skipped_ct)}.'
+    if skipped_conflict:
+        message += (f' Не поставлено (спорные заводские номера, отключение запрещено): '
+                    f'{len(skipped_conflict)}: {", ".join(skipped_conflict[:20])}.')
 
     return JsonResponse({
         'skipped_ct': skipped_ct,
+        'skipped_conflict': skipped_conflict,
         'message': message,
         'count_tasks': created_tasks,
         'count_issues': created_issues,
@@ -518,6 +535,7 @@ def relay_api_status(request):
         'last_reading_date': last_reading_date,
         'last_reading_val': last_reading_val,
         'history': history_data,
+        'off_blocked': serial_conflict_message(device),
     }
 
     # --- ПРОВЕРКА СТАТУСА ---
@@ -615,6 +633,9 @@ def relay_api_action(request):
 
     if action == 'off' and is_ct_meter(device):
         return JsonResponse({'error': f'Задача не создана: {CT_METER_TEXT}. Проверьте выбранный счётчик.'}, status=409)
+    conflict = serial_conflict_message(device) if action == 'off' else None
+    if conflict:
+        return JsonResponse({'error': f'Задача не создана: {conflict}'}, status=409)
 
     # Такая же команда уже выполняется воркером — дубль не нужен
     if inflight_tasks(device, actions=(action,)).exists():
@@ -687,6 +708,10 @@ def relay_bulk_start(request):
             continue
         if action == 'off' and is_ct_meter(device):
             results['errors'].append(f'{serial}: {CT_METER_TEXT}')
+            continue
+        conflict = serial_conflict_message(device) if action == 'off' else None
+        if conflict:
+            results['errors'].append(f'{serial}: {conflict}')
             continue
         if RelayTask.objects.filter(
             device=device, action=action, status__in=['pending', 'processing']
